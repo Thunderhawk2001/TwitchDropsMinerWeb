@@ -100,13 +100,22 @@ window.showTokenLoginModal = function(data) {
                 <div>
                     <p class="text-sm font-semibold text-gray-700 mb-2">1. Open Twitch Login</p>
                     <p class="text-xs text-gray-600 mb-3">
-                        Sign in on Twitch in the new tab. Afterwards your browser redirects to
-                        <code class="px-1 py-0.5 rounded bg-gray-200 text-gray-800">https://www.twitch.tv/#access_token=...</code>.
-                        Copy the full address bar URL.
+                        Tip: Sign in to twitch.tv normally in your browser first, then click
+                        <strong>1. Open Twitch Login</strong> (and <strong>Authorize</strong> if prompted for
+                        <em>Twitch Android App</em>). Once redirected to
+                        <code class="px-1 py-0.5 rounded bg-gray-200 text-gray-800">https://www.twitch.tv/#access_token=...</code>,
+                        copy the full URL from your browser's address bar.
+                        (On Android phones with the Twitch app installed, copy the link into an Incognito tab
+                        or use a PC browser so the app doesn't intercept twitch.tv.)
                     </p>
-                    <button id="open-twitch-auth" type="button" class="bg-purple-600 hover:bg-purple-700 text-white font-bold py-2 px-4 rounded w-full">
-                        <i class="fab fa-twitch mr-2"></i>1. Open Twitch Login
-                    </button>
+                    <div class="flex flex-col sm:flex-row gap-2">
+                        <button id="open-twitch-auth" type="button" class="bg-purple-600 hover:bg-purple-700 text-white font-bold py-2 px-4 rounded flex-1">
+                            <i class="fab fa-twitch mr-2"></i>1. Open Twitch Login
+                        </button>
+                        <button id="copy-twitch-auth" type="button" class="bg-gray-600 hover:bg-gray-700 text-white font-bold py-2 px-4 rounded flex-1">
+                            <i class="fas fa-copy mr-2"></i>Copy Login Link
+                        </button>
+                    </div>
                 </div>
                 <form id="twitch-token-form" class="space-y-2">
                     <label for="twitch-token-input" class="block text-sm font-semibold text-gray-700">
@@ -131,6 +140,7 @@ window.showTokenLoginModal = function(data) {
 
     const closeBtn = document.getElementById('close-modal');
     const openBtn = document.getElementById('open-twitch-auth');
+    const copyBtn = document.getElementById('copy-twitch-auth');
     const form = document.getElementById('twitch-token-form');
     const tokenInput = document.getElementById('twitch-token-input');
     const submitBtn = document.getElementById('submit-twitch-token');
@@ -150,6 +160,38 @@ window.showTokenLoginModal = function(data) {
     openBtn.addEventListener('click', () => {
         window.open(data.auth_url, '_blank', 'noopener,noreferrer');
     });
+
+    copyBtn.addEventListener('click', () => {
+        const showCopied = () => {
+            const originalLabel = copyBtn.innerHTML;
+            copyBtn.innerHTML = '<i class="fas fa-check mr-2"></i>Link copied!';
+            setTimeout(() => {
+                copyBtn.innerHTML = originalLabel;
+            }, 2000);
+        };
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+            navigator.clipboard.writeText(data.auth_url).then(showCopied).catch(() => {
+                fallbackCopy(data.auth_url, showCopied);
+            });
+        } else {
+            fallbackCopy(data.auth_url, showCopied);
+        }
+    });
+
+    const fallbackCopy = (text, onDone) => {
+        const area = document.createElement('textarea');
+        area.value = text;
+        area.style.position = 'fixed';
+        area.style.opacity = '0';
+        document.body.appendChild(area);
+        area.select();
+        try {
+            document.execCommand('copy');
+            onDone();
+        } finally {
+            document.body.removeChild(area);
+        }
+    };
 
     form.addEventListener('submit', (event) => {
         event.preventDefault();
