@@ -74,6 +74,26 @@ def _get_gui():
         return tdm_instance.gui
     return None
 
+
+def _change_miner_state(twitch, state):
+    """Thread-safely trigger a miner state change from Flask worker threads."""
+    if not hasattr(twitch, 'change_state'):
+        return
+    if main_event_loop is not None and main_event_loop.is_running():
+        main_event_loop.call_soon_threadsafe(twitch.change_state, state)
+    else:
+        twitch.change_state(state)
+
+
+def _get_recent_ws_drop(twitch):
+    last_ws = getattr(twitch, '_last_drop_update', None)
+    last_ts = getattr(twitch, '_last_ws_drop_time', 0.0)
+    if last_ws and (time.time() - last_ts) < 120:
+        ws_drop = last_ws.get('drop')
+        if ws_drop is not None and not getattr(ws_drop, 'is_claimed', False):
+            return ws_drop
+    return None
+
 # Configure Flask app
 app = Flask(__name__, 
     static_folder='static',
@@ -233,10 +253,12 @@ def status(username=None):
                 drop_progress = f"{drop.current_minutes}/{drop.required_minutes}"
                 time_remaining = f"{drop.remaining_minutes} minutes"
 
-        # Fall back to get_active_drop
+        # Fall back to get_active_drop, then recent WebSocket drop update
         if current_drop is None:
             watching_channel = twitch.watching_channel.get_with_default(None)
             active_drop = twitch.get_active_drop(watching_channel)
+            if active_drop is None and watching_channel is not None:
+                active_drop = _get_recent_ws_drop(twitch)
             if active_drop:
                 current_drop = active_drop.name
                 drop_progress = f"{active_drop.current_minutes}/{active_drop.required_minutes}"
@@ -322,6 +344,8 @@ def campaigns(username=None):
                 campaign_data['linked'] = campaign.linked if hasattr(campaign, 'linked') else False
                 campaign_data['eligible'] = campaign.eligible if hasattr(campaign, 'eligible') else False
                 campaign_data['finished'] = campaign.finished if hasattr(campaign, 'finished') else False
+                campaign_data['link_url'] = getattr(campaign, 'link_url', '') or ''
+                campaign_data['has_badge_or_emote'] = bool(getattr(campaign, 'has_badge_or_emote', False))
                   # Check if the campaign is excluded based on settings
                 campaign_data['excluded'] = False
                 if hasattr(twitch, 'settings') and hasattr(campaign, 'game') and hasattr(campaign.game, 'name'):
@@ -1109,7 +1133,7 @@ def claim_drop(drop_id, username=None):
         # This will force a state change to claim the drop
         twitch.current_drop = found_drop
         if hasattr(State, 'INVENTORY_FETCH'):  # Use INVENTORY_FETCH as fallback for DROP_CLAIM
-            twitch.change_state(State.INVENTORY_FETCH)
+            _change_miner_state(twitch, State.INVENTORY_FETCH)
         
         return jsonify({
             'success': True, 
@@ -1153,7 +1177,7 @@ def set_channel(channel_name, username=None):
               # Set the channel and change state to channel watch
         twitch.current_channel = found_channel
         if hasattr(twitch, 'change_state') and hasattr(State, 'CHANNEL_SWITCH'):
-            twitch.change_state(State.CHANNEL_SWITCH)
+            _change_miner_state(twitch, State.CHANNEL_SWITCH)
         
         return jsonify({
             'success': True, 
@@ -1180,7 +1204,10 @@ def switch_channel(username=None):
             }), 401
         
         # Change state to channel watch
-        twitch.switch_channel()
+        if main_event_loop is not None and main_event_loop.is_running():
+            main_event_loop.call_soon_threadsafe(twitch.switch_channel)
+        else:
+            twitch.switch_channel()
         
         return jsonify({
             'success': True, 
@@ -1207,6 +1234,7 @@ def settings(username=None):
             'autostart_tray': twitch.settings.autostart_tray if hasattr(twitch, 'settings') else False,
             'connection_quality': twitch.settings.connection_quality if hasattr(twitch, 'settings') else 1,
             'tray_notifications': twitch.settings.tray_notifications if hasattr(twitch, 'settings') else True,
+            'enable_badges_emotes': twitch.settings.enable_badges_emotes if hasattr(twitch, 'settings') else False,
             'priority_mode': twitch.settings.priority_mode.name if hasattr(twitch, 'settings') else 'PRIORITY_ONLY',
             'available_languages': [],  # TODO: expose from translate.py if needed
             'available_games': list(set(game.name for game in twitch.inventory_games())) if hasattr(twitch, 'inventory_games') else []
@@ -1252,6 +1280,9 @@ def update_settings(username=None):
             
         if 'tray_notifications' in data:
             twitch.settings.tray_notifications = bool(data['tray_notifications'])
+
+        if 'enable_badges_emotes' in data:
+            twitch.settings.enable_badges_emotes = bool(data['enable_badges_emotes'])
             
         if 'connection_quality' in data:
             try:
@@ -1263,17 +1294,20 @@ def update_settings(username=None):
         
         if 'priority' in data and isinstance(data['priority'], list):
             twitch.settings.priority = data['priority']
+            twitch.settings.alter()
             
         if 'exclude' in data and isinstance(data['exclude'], list):
             twitch.settings.exclude = set(data['exclude'])
+            twitch.settings.alter()
         
         # Save settings to file
         twitch.settings.save()
         
-        # If reload requested, trigger inventory fetch
+        # If reload requested, trigger inventory fetch; otherwise re-evaluate games immediately
         if data.get('reload', False):
-            from constants import State
-            twitch.change_state(State.INVENTORY_FETCH)
+            _change_miner_state(twitch, State.INVENTORY_FETCH)
+        elif getattr(twitch, 'inventory', None):
+            _change_miner_state(twitch, State.GAMES_UPDATE)
         
         return jsonify({'success': True})
     except Exception as e:
@@ -1297,18 +1331,19 @@ def update_priority(username=None):
             
         action = data['action']
         
+        changed = False
         if action == 'add' and 'game' in data:
             game_name = data['game']
             if game_name not in twitch.settings.priority:
                 twitch.settings.priority.append(game_name)
-                twitch.settings.save()
+                changed = True
                 
         elif action == 'remove' and 'index' in data:
             try:
                 index = int(data['index'])
                 if 0 <= index < len(twitch.settings.priority):
                     del twitch.settings.priority[index]
-                    twitch.settings.save()
+                    changed = True
             except (ValueError, IndexError):
                 return jsonify({'error': 'Invalid index'}), 400
                 
@@ -1323,9 +1358,15 @@ def update_priority(username=None):
                     if 0 <= new_index < len(twitch.settings.priority):
                         item = twitch.settings.priority.pop(index)
                         twitch.settings.priority.insert(new_index, item)
-                        twitch.settings.save()
+                        changed = True
             except (ValueError, IndexError):
                 return jsonify({'error': 'Invalid index or direction'}), 400
+
+        if changed:
+            twitch.settings.alter()
+            twitch.settings.save()
+            if getattr(twitch, 'inventory', None):
+                _change_miner_state(twitch, State.GAMES_UPDATE)
         
         return jsonify({'success': True, 'priority': twitch.settings.priority})
     except Exception as e:
@@ -1349,16 +1390,24 @@ def update_exclude(username=None):
             
         action = data['action']
         
+        changed = False
         if action == 'add' and 'game' in data:
             game_name = data['game']
-            twitch.settings.exclude.add(game_name)
-            twitch.settings.save()
+            if game_name not in twitch.settings.exclude:
+                twitch.settings.exclude.add(game_name)
+                changed = True
                 
         elif action == 'remove' and 'game' in data:
             game_name = data['game']
             if game_name in twitch.settings.exclude:
                 twitch.settings.exclude.remove(game_name)
-                twitch.settings.save()
+                changed = True
+
+        if changed:
+            twitch.settings.alter()
+            twitch.settings.save()
+            if getattr(twitch, 'inventory', None):
+                _change_miner_state(twitch, State.GAMES_UPDATE)
         
         return jsonify({'success': True, 'exclude': list(twitch.settings.exclude)})
     except Exception as e:
@@ -1450,7 +1499,7 @@ def refresh_inventory(username=None):
         twitch = tdm_instance
         
         # Change state to fetch inventory
-        twitch.change_state(State.INVENTORY_FETCH)
+        _change_miner_state(twitch, State.INVENTORY_FETCH)
         
         return jsonify({
             'success': True,
@@ -1543,10 +1592,14 @@ def active_drop(username=None):
             if drop is not None:
                 source = 'gui'
 
-        # Fall back to get_active_drop
+        # Fall back to get_active_drop, then recent WebSocket drop update
         if drop is None:
             watching_channel = twitch.watching_channel.get_with_default(None)
             drop = twitch.get_active_drop(watching_channel)
+            if drop is None and watching_channel is not None:
+                drop = _get_recent_ws_drop(twitch)
+                if drop is not None:
+                    source = 'websocket'
 
         if drop is None:
             return jsonify({'active_drop': None})

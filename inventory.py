@@ -429,8 +429,12 @@ class DropsCampaign:
 
     @cached_property
     def has_badge_or_emote(self) -> bool:
+        timed = [drop for drop in self.drops if drop.required_minutes > 0]
+        drops_to_check = timed if timed else list(self.drops)
         return any(
-            benefit.type.is_badge_or_emote() for drop in self.drops for benefit in drop.benefits
+            benefit.type.is_badge_or_emote()
+            for drop in drops_to_check
+            for benefit in drop.benefits
         )
 
     @property

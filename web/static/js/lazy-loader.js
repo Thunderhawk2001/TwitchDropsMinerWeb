@@ -159,13 +159,17 @@ function getDataWithPreload(dataType, fetchFunction) {
 // Helper function to create a campaign card - moved from main.js
 function createCampaignCard(campaign) {
     // Determine status display information
-    const statusClass = campaign.status === 'ACTIVE' ? 'bg-green-100 border-green-500' : 'bg-gray-100 border-gray-400';
+    let statusClass = campaign.status === 'ACTIVE' ? 'bg-green-100 border-green-500' : 'bg-gray-100 border-gray-400';
     let statusText = campaign.status === 'ACTIVE' ? 'Active' : 'Inactive';
-    const statusTextColor = campaign.status === 'ACTIVE' ? 'text-green-800' : 'text-gray-600';
+    let statusTextColor = campaign.status === 'ACTIVE' ? 'text-green-800' : 'text-gray-600';
     
-    // Add "Not Linked" indicator in status if the campaign is not linked
+    // Add indicator if the campaign is not linked or blocked by badges/emotes setting
     if (!campaign.linked) {
         statusText += ' (Not Linked)';
+    } else if (campaign.eligible === false) {
+        statusText += ' (Badges/Emotes off)';
+        statusClass = 'bg-yellow-100 border-yellow-500';
+        statusTextColor = 'text-yellow-800';
     }
     
     const campaignCard = document.createElement('div');
@@ -190,8 +194,9 @@ function createCampaignCard(campaign) {
                         ${campaign.start_time ? `<p class="text-gray-600">Starts: ${new Date(campaign.start_time).toLocaleDateString()}</p>` : ''}
                         ${campaign.end_time ? `<p class="text-gray-600">Ends: ${new Date(campaign.end_time).toLocaleDateString()}</p>` : ''}
                     </div>
-                    <div class="mt-2">
+                    <div class="mt-2 flex flex-col items-center">
                         <span class="px-2 py-1 rounded text-xs font-semibold ${statusTextColor} bg-opacity-70 ${statusClass}">${statusText}</span>
+                        ${!campaign.linked && campaign.link_url ? `<a href="${campaign.link_url}" target="_blank" rel="noopener noreferrer" class="mt-1 text-xs text-indigo-600 underline">Link Account</a>` : ''}
                     </div>
                 </div>
                 

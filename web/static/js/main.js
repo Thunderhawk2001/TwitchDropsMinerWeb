@@ -1839,6 +1839,11 @@ function updateSettingsUI(data) {
     if (trayNotificationsCheckbox && data.hasOwnProperty('tray_notifications')) {
         trayNotificationsCheckbox.checked = data.tray_notifications;
     }
+
+    const badgesEmotesCheckbox = document.getElementById('enable-badges-emotes-checkbox');
+    if (badgesEmotesCheckbox && data.hasOwnProperty('enable_badges_emotes')) {
+        badgesEmotesCheckbox.checked = Boolean(data.enable_badges_emotes);
+    }
     
     // Update Priority List
     updatePriorityList(data.priority || []);
@@ -2170,6 +2175,7 @@ function saveSettings(reloadAfterSave = false) {
         connection_quality: parseInt(document.getElementById('connection-quality').value, 10),
         autostart_tray: document.getElementById('start-tray-checkbox').checked,
         tray_notifications: document.getElementById('tray-notifications-checkbox').checked,
+        enable_badges_emotes: document.getElementById('enable-badges-emotes-checkbox') ? document.getElementById('enable-badges-emotes-checkbox').checked : false,
         reload: reloadAfterSave
     };
 
