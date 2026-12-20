@@ -1844,6 +1844,11 @@ function updateSettingsUI(data) {
     if (badgesEmotesCheckbox && data.hasOwnProperty('enable_badges_emotes')) {
         badgesEmotesCheckbox.checked = Boolean(data.enable_badges_emotes);
     }
+
+    const mineUnlinkedPriorityCheckbox = document.getElementById('mine-unlinked-priority-checkbox');
+    if (mineUnlinkedPriorityCheckbox && data.hasOwnProperty('mine_unlinked_priority')) {
+        mineUnlinkedPriorityCheckbox.checked = Boolean(data.mine_unlinked_priority);
+    }
     
     // Update Priority List
     updatePriorityList(data.priority || []);
@@ -2176,6 +2181,7 @@ function saveSettings(reloadAfterSave = false) {
         autostart_tray: document.getElementById('start-tray-checkbox').checked,
         tray_notifications: document.getElementById('tray-notifications-checkbox').checked,
         enable_badges_emotes: document.getElementById('enable-badges-emotes-checkbox') ? document.getElementById('enable-badges-emotes-checkbox').checked : false,
+        mine_unlinked_priority: document.getElementById('mine-unlinked-priority-checkbox') ? document.getElementById('mine-unlinked-priority-checkbox').checked : false,
         reload: reloadAfterSave
     };
 

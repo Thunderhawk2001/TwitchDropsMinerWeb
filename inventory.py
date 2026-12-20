@@ -425,7 +425,12 @@ class DropsCampaign:
     def eligible(self) -> bool:
         if self.has_badge_or_emote:
             return self._twitch.settings.enable_badges_emotes
-        return self.linked
+        if self.linked:
+            return True
+        return (
+            self._twitch.settings.mine_unlinked_priority
+            and self.game.name in self._twitch.settings.priority
+        )
 
     @cached_property
     def has_badge_or_emote(self) -> bool:

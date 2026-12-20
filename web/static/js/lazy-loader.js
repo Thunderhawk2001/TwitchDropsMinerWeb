@@ -165,7 +165,7 @@ function createCampaignCard(campaign) {
     
     // Add indicator if the campaign is not linked or blocked by badges/emotes setting
     if (!campaign.linked) {
-        statusText += ' (Not Linked)';
+        statusText += campaign.eligible ? ' (Priority Unlinked)' : ' (Not Linked)';
     } else if (campaign.eligible === false) {
         statusText += ' (Badges/Emotes off)';
         statusClass = 'bg-yellow-100 border-yellow-500';

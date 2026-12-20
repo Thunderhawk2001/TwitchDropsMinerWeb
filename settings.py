@@ -22,6 +22,7 @@ class SettingsFile(TypedDict):
     tray_notifications: bool
     enable_badges_emotes: bool
     available_drops_check: bool
+    mine_unlinked_priority: bool
     priority_mode: PriorityMode
     gui_enabled: bool
 
@@ -37,6 +38,7 @@ default_settings: SettingsFile = {
     "tray_notifications": True,
     "enable_badges_emotes": False,
     "available_drops_check": False,
+    "mine_unlinked_priority": False,
     "priority_mode": PriorityMode.PRIORITY_ONLY,
     "gui_enabled": False,
 }
@@ -62,6 +64,7 @@ class Settings:
     tray_notifications: bool
     enable_badges_emotes: bool
     available_drops_check: bool
+    mine_unlinked_priority: bool
     priority_mode: PriorityMode
     gui_enabled : bool
     PASSTHROUGH = ("_settings", "_args", "_altered")

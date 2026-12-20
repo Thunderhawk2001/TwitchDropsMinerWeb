@@ -1235,6 +1235,7 @@ def settings(username=None):
             'connection_quality': twitch.settings.connection_quality if hasattr(twitch, 'settings') else 1,
             'tray_notifications': twitch.settings.tray_notifications if hasattr(twitch, 'settings') else True,
             'enable_badges_emotes': twitch.settings.enable_badges_emotes if hasattr(twitch, 'settings') else False,
+            'mine_unlinked_priority': twitch.settings.mine_unlinked_priority if hasattr(twitch, 'settings') else False,
             'priority_mode': twitch.settings.priority_mode.name if hasattr(twitch, 'settings') else 'PRIORITY_ONLY',
             'available_languages': [],  # TODO: expose from translate.py if needed
             'available_games': list(set(game.name for game in twitch.inventory_games())) if hasattr(twitch, 'inventory_games') else []
@@ -1283,6 +1284,9 @@ def update_settings(username=None):
 
         if 'enable_badges_emotes' in data:
             twitch.settings.enable_badges_emotes = bool(data['enable_badges_emotes'])
+
+        if 'mine_unlinked_priority' in data:
+            twitch.settings.mine_unlinked_priority = bool(data['mine_unlinked_priority'])
             
         if 'connection_quality' in data:
             try:
