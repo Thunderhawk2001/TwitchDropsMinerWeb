@@ -6,18 +6,22 @@ export DOCKER_CONTAINER=true
 # Create data directory if it doesn't exist
 mkdir -p /data
 
-# Copy .env.example to .env if .env doesn't exist
-if [ ! -f /app/.env ]; then
-    if [ -f /app/.env.example ]; then
-        echo "Creating .env from .env.example"
-        cp /app/.env.example /app/.env
-        echo ".env file created successfully"
+# Persist .env in /data so JWT_SECRET survives container updates
+if [ ! -f /data/.env ]; then
+    if [ -s /app/.env ] && [ ! -L /app/.env ]; then
+        cp -f /app/.env /data/.env
+    elif [ -f /app/.env.example ]; then
+        echo "Creating /data/.env from .env.example"
+        cp /app/.env.example /data/.env
     else
-        echo "Warning: .env.example not found. Skipping .env creation."
+        echo "Warning: .env.example not found. Creating empty /data/.env."
+        touch /data/.env
     fi
 else
-    echo ".env file already exists, skipping copy."
+    echo "/data/.env already exists, skipping copy."
 fi
+rm -f /app/.env
+ln -sf /data/.env /app/.env
 
 # Check if settings.json exists in /data, if not create with default values
 if [ ! -f /data/settings.json ]; then
@@ -63,6 +67,14 @@ if [ ! -f /data/blacklist.json ]; then
     echo "Creating empty blacklist.json in /data directory"
     echo '{"blacklisted_tokens": {}, "last_cleanup": 0}' > /data/blacklist.json
 fi
+
+# Rescue any regular file that replaced a symlink inside /app before re-linking
+for f in settings.json cookies.jar credentials.json blacklist.json; do
+    if [ -s "/app/$f" ] && [ ! -L "/app/$f" ]; then
+        echo "Migrating /app/$f to /data/$f"
+        cp -f "/app/$f" "/data/$f"
+    fi
+done
 
 # Remove existing files if they exist to avoid symbolic link errors
 rm -f /app/settings.json /app/cookies.jar /app/credentials.json /app/blacklist.json
