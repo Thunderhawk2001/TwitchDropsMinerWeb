@@ -525,6 +525,7 @@ class Twitch:
         # Maintenance task
         self._mnt_task: asyncio.Task[None] | None = None
         self._last_drop_update = None  # To store the latest WebSocket drop update
+        self._last_ws_drop_time: float = 0.0
 
     async def get_session(self) -> aiohttp.ClientSession:
         if (session := self._session) is not None:
@@ -1062,7 +1063,7 @@ class Twitch:
     async def _watch_loop(self) -> NoReturn:
         interval: float = WATCH_INTERVAL.total_seconds()
         last_update_time: float = 0
-        update_timeout: float = 60  # seconds before considering update as timed out
+        update_timeout: float = 65  # seconds before considering update as timed out
 
         while True:
             channel: Channel = await self.watching_channel.get()
@@ -1080,17 +1081,18 @@ class Twitch:
             await asyncio.sleep(15 - min(time() - last_sent, 15))
 
             # Check if we should query for drop progress updates
-            # In GUI mode: check if the progress tracker indicates we need an update AND timeout has passed
-            # In headless mode: check if timeout has passed (since we don't have a progress tracker)
-            should_check_progress = (
-                current_time - last_update_time > update_timeout and (
-                    not self.gui_enabled
-                    or self.gui.progress.minute_almost_done()
+            now = time()
+            last_progress_time = max(last_update_time, self._last_ws_drop_time)
+            if self.gui_enabled:
+                should_check_progress = (
+                    now - last_progress_time > update_timeout
+                    and self.gui.progress.minute_almost_done()
                 )
-            )
+            else:
+                should_check_progress = now - last_progress_time > update_timeout
 
             if should_check_progress:
-                # If the previous update was more than ~60s ago, and the progress tracker
+                # If the previous update was more than ~65s ago, and the progress tracker
                 # isn't counting down anymore, that means Twitch has temporarily
                 # stopped reporting drop's progress. To ensure the timer keeps at least somewhat
                 # accurate time, we can use GQL to query for the current drop,
@@ -1119,7 +1121,7 @@ class Twitch:
                         )
                         logger.log(CALL, f"Drop progress from GQL: {drop_text}")
                         handled = True
-                        last_update_time = current_time
+                        last_update_time = now
 
                 # Solution 2: If GQL fails, figure out which campaign we're most likely mining
                 # right now, and then bump up the minutes on it's drops
@@ -1136,14 +1138,11 @@ class Twitch:
                             )
                         logger.log(CALL, f"Drop progress from active search: {drop_text}")
                         handled = True
-                        last_update_time = current_time
+                        last_update_time = now
                     else:
                         logger.log(CALL, "No active drop could be determined")
                         # Even if no drop was found, update the timestamp to prevent spam
-                        last_update_time = current_time
-            else:
-                # Update was successful and recent, or GUI indicates no update needed
-                last_update_time = current_time
+                        last_update_time = now
                 
             await self._watch_sleep(interval - min(time() - last_sent, interval))
 
@@ -1403,9 +1402,10 @@ class Twitch:
             )
         else:
             drop_text = "<Unknown>"
-            logger.log(CALL, f"Drop update from websocket: {drop_text}")
+        logger.log(CALL, f"Drop update from websocket: {drop_text}")
 
         # Store the latest drop update for the web API
+        self._last_ws_drop_time = time()
         self._last_drop_update = {
             "drop": drop,
             "drop_id": drop_id,

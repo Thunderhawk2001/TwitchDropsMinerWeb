@@ -44,6 +44,7 @@ except ImportError:
 
 # Configure logging
 LOG_PATH.parent.mkdir(exist_ok=True, parents=True)
+LOG_PATH.write_text("", encoding="utf-8")
 logging.basicConfig(
     level=CALL,
     format='{asctime} [{levelname}] {name}: {message}',
@@ -51,7 +52,7 @@ logging.basicConfig(
     style='{',
     filename=LOG_PATH,
     encoding="utf-8",
-    filemode="w",
+    filemode="a",
 )
 
 # Suppress warnings
