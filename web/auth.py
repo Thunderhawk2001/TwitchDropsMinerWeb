@@ -6,6 +6,7 @@ import os
 import hashlib
 import json
 import secrets
+import threading
 import time
 import datetime
 from functools import wraps
@@ -15,17 +16,50 @@ from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError
 from dotenv import load_dotenv
 
-# Load environment variables from .env file
-load_dotenv()
-
-DATA_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+_PROJECT_ROOT = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..'))
+DATA_DIR = (
+    '/data'
+    if os.environ.get('DOCKER_CONTAINER') == 'true' and os.path.isdir('/data')
+    else _PROJECT_ROOT
+)
 CREDENTIALS_PATH = os.path.join(DATA_DIR, 'credentials.json')
+BLACKLIST_PATH = os.path.join(DATA_DIR, 'blacklist.json')
+
+_ENV_PATH = os.path.join(DATA_DIR, '.env')
+if not os.path.exists(_ENV_PATH):
+    _ENV_PATH = os.path.join(_PROJECT_ROOT, '.env')
+load_dotenv(_ENV_PATH)
+
+_AUTH_LOCK = threading.Lock()
+_ARGON_LOCK = threading.Semaphore(2)
+
+
+def _resolve_target(path: str) -> str:
+    return os.path.realpath(path) if os.path.islink(path) else path
+
+
+def _read_json_unlocked(path: str, default: dict) -> dict:
+    if not os.path.exists(path):
+        return dict(default)
+    try:
+        with open(path, 'r', encoding='utf-8') as f:
+            return json.load(f)
+    except (json.JSONDecodeError, OSError):
+        return dict(default)
+
+
+def _write_json_atomic(path: str, data: dict) -> None:
+    target = _resolve_target(path)
+    tmp = f"{target}.new"
+    with open(tmp, 'w', encoding='utf-8') as f:
+        json.dump(data, f)
+    os.replace(tmp, target)
 
 # JWT settings - get secret from environment variable or generate and save to .env file
 JWT_SECRET = os.environ.get('JWT_SECRET')
 if not JWT_SECRET:
     JWT_SECRET = secrets.token_hex(32)
-    env_path = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', '.env'))
+    env_path = os.path.join(DATA_DIR, '.env') if os.path.exists(os.path.join(DATA_DIR, '.env')) else _ENV_PATH
     
     # Read current .env file
     if os.path.exists(env_path):
@@ -56,17 +90,12 @@ ph = PasswordHasher()
 
 def init_credentials():
     """Initialize credentials file if it doesn't exist"""
-    if not os.path.exists(CREDENTIALS_PATH):
-        with open(CREDENTIALS_PATH, 'w') as f:
-            json.dump({
-                "users": [],
-                "setup_complete": False
-            }, f)
-        return False
-    
-    with open(CREDENTIALS_PATH, 'r') as f:
-        credentials = json.load(f)
-    
+    default_creds = {"users": [], "setup_complete": False}
+    with _AUTH_LOCK:
+        if not os.path.exists(CREDENTIALS_PATH):
+            _write_json_atomic(CREDENTIALS_PATH, default_creds)
+            return False
+        credentials = _read_json_unlocked(CREDENTIALS_PATH, default_creds)
     return credentials.get("setup_complete", False)
 
 # No longer needed since we're using JWT
@@ -79,60 +108,53 @@ def create_user(username, password):
     """Create a new user with the given credentials"""
     if not username or not password:
         return False, "Username and password are required"
-    
-    # Check if file exists
-    init_credentials()
-    
-    with open(CREDENTIALS_PATH, 'r') as f:
-        credentials = json.load(f)
-    
-    # Check if setup is already complete and user is trying to create new account
-    if credentials.get("setup_complete", False):
-        # Only allow if there are no users yet (special case)
-        if credentials.get("users", []):
+
+    default_creds = {"users": [], "setup_complete": False}
+    with _ARGON_LOCK:
+        password_hash = ph.hash(password)  # Using Argon2 for password hashing
+
+    with _AUTH_LOCK:
+        if not os.path.exists(CREDENTIALS_PATH):
+            credentials = dict(default_creds)
+        else:
+            credentials = _read_json_unlocked(CREDENTIALS_PATH, default_creds)
+
+        # Check if setup is already complete and user is trying to create new account
+        if credentials.get("setup_complete", False) and credentials.get("users", []):
             return False, "Setup already complete"
-    
-    # Check if username exists
-    for user in credentials.get("users", []):
-        if user["username"] == username:
-            return False, "Username already exists"
-    
-    # Create user with Argon2 hashed password
-    user = {
-        "username": username,
-        "password": ph.hash(password),  # Using Argon2 for password hashing
-        "created_at": time.time()
-    }
-    
-    credentials["users"] = credentials.get("users", []) + [user]
-    credentials["setup_complete"] = True
-    
-    with open(CREDENTIALS_PATH, 'w') as f:
-        json.dump(credentials, f)
-    
+
+        # Check if username exists
+        for user in credentials.get("users", []):
+            if user["username"] == username:
+                return False, "Username already exists"
+
+        user = {
+            "username": username,
+            "password": password_hash,
+            "created_at": time.time()
+        }
+        credentials["users"] = credentials.get("users", []) + [user]
+        credentials["setup_complete"] = True
+        _write_json_atomic(CREDENTIALS_PATH, credentials)
+
     return True, "User created successfully"
 
 def validate_credentials(username, password):
     """Validate username and password using Argon2"""
-    if not os.path.exists(CREDENTIALS_PATH):
-        return False, "No users defined"
-    
-    with open(CREDENTIALS_PATH, 'r') as f:
-        credentials = json.load(f)
-    
+    with _AUTH_LOCK:
+        if not os.path.exists(CREDENTIALS_PATH):
+            return False, "No users defined"
+        credentials = _read_json_unlocked(CREDENTIALS_PATH, {"users": []})
+
     for user in credentials.get("users", []):
         if user["username"] == username:
             try:
-                # Verify password hash using Argon2
-                ph.verify(user["password"], password)
-                # If needed, we can implement password rehashing here
-                # if ph.check_needs_rehash(user["password"]):
-                #     user["password"] = ph.hash(password)
-                #     # Save updated hash
+                with _ARGON_LOCK:
+                    ph.verify(user["password"], password)
                 return True, "Authentication successful"
             except VerifyMismatchError:
                 return False, "Invalid password"
-    
+
     return False, "User not found"
 
 def generate_token(username):
@@ -163,11 +185,13 @@ def validate_token(token):
         # Check if token is blacklisted
         jti = payload.get("jti")
         if jti:
-            blacklist_path = init_blacklist()
-            if os.path.exists(blacklist_path):
-                with open(blacklist_path, 'r') as f:
-                    blacklist_data = json.load(f)
-                
+            default_bl = {"blacklisted_tokens": {}, "last_cleanup": int(time.time())}
+            with _AUTH_LOCK:
+                if not os.path.exists(BLACKLIST_PATH):
+                    _write_json_atomic(BLACKLIST_PATH, default_bl)
+                    blacklist_data = default_bl
+                else:
+                    blacklist_data = _read_json_unlocked(BLACKLIST_PATH, default_bl)
                 if jti in blacklist_data.get("blacklisted_tokens", {}):
                     return False, "Token revoked"
         
@@ -182,14 +206,11 @@ def validate_token(token):
 
 def init_blacklist():
     """Initialize blacklist file if it doesn't exist"""
-    blacklist_path = os.path.join(DATA_DIR, 'blacklist.json')
-    if not os.path.exists(blacklist_path):
-        with open(blacklist_path, 'w') as f:
-            json.dump({
-                "blacklisted_tokens": {},
-                "last_cleanup": int(time.time())
-            }, f)
-    return blacklist_path
+    default_bl = {"blacklisted_tokens": {}, "last_cleanup": int(time.time())}
+    with _AUTH_LOCK:
+        if not os.path.exists(BLACKLIST_PATH):
+            _write_json_atomic(BLACKLIST_PATH, default_bl)
+    return BLACKLIST_PATH
 
 def clean_blacklist(blacklist_data):
     """Clean up expired tokens from blacklist"""
@@ -220,23 +241,16 @@ def revoke_token(token):
         
         if not jti:
             return False
-            
-        # Get blacklist path
-        blacklist_path = init_blacklist()
-        
-        # Read blacklist
-        with open(blacklist_path, 'r') as f:
-            blacklist_data = json.load(f)
-        
-        # Clean blacklist
-        blacklist_data = clean_blacklist(blacklist_data)
-        
-        # Add token to blacklist
-        blacklist_data["blacklisted_tokens"][jti] = exp
-        
-        # Save blacklist
-        with open(blacklist_path, 'w') as f:
-            json.dump(blacklist_data, f)
+
+        default_bl = {"blacklisted_tokens": {}, "last_cleanup": int(time.time())}
+        with _AUTH_LOCK:
+            if not os.path.exists(BLACKLIST_PATH):
+                blacklist_data = dict(default_bl)
+            else:
+                blacklist_data = _read_json_unlocked(BLACKLIST_PATH, default_bl)
+            blacklist_data = clean_blacklist(blacklist_data)
+            blacklist_data.setdefault("blacklisted_tokens", {})[jti] = exp
+            _write_json_atomic(BLACKLIST_PATH, blacklist_data)
         
         return True
     except Exception:

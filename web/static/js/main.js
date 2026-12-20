@@ -1021,7 +1021,7 @@ function fetchChannels() {
                     // Error handled silently;                    
                     const channelsTable = document.getElementById('channels-table-body');
                     if (channelsTable) {
-                        channelsTable.innerHTML = `<tr><td colspan="5" class="text-center py-4 text-red-500">Error: ${data.error}</td></tr>`;
+                        channelsTable.innerHTML = `<tr><td colspan="5" class="text-center py-4 text-red-500">Error: ${_escapeHtml(data.error)}</td></tr>`;
                     }
                     throw new Error(data.error);
                 }
@@ -1067,7 +1067,7 @@ function fetchCampaigns() {
                     // Error handled silently;
                     const campaignsList = document.getElementById('campaigns-list');
                     if (campaignsList) {
-                        campaignsList.innerHTML = `<div class="col-span-full p-4 bg-white rounded shadow text-red-500">Error: ${data.error}</div>`;
+                        campaignsList.innerHTML = `<div class="col-span-full p-4 bg-white rounded shadow text-red-500">Error: ${_escapeHtml(data.error)}</div>`;
                     }
                     throw new Error(data.error);
                 }
@@ -1376,6 +1376,12 @@ function updateStatusUI(data) {
     }
 }
 
+const _escapeHtml = (v) => (
+    window.escapeHtml
+        ? window.escapeHtml(v)
+        : String(v ?? '').replace(/[&<>"']/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]))
+);
+
 // Update the channels UI with data
 function updateChannelsUI(data) {
     const channelsTable = document.getElementById('channels-table-body');
@@ -1395,31 +1401,35 @@ function updateChannelsUI(data) {
         if (channel.current) {
             row.classList.add('bg-purple-100');
         }
-          // Channel name with status indicator
         const statusClass = channel.status === 'ONLINE' ? 'bg-green-500' : 'bg-gray-400';
+        const safeName = _escapeHtml(channel.name);
+        const safeGame = _escapeHtml(channel.game || 'Unknown');
+        const twitchUrl = `https://www.twitch.tv/${encodeURIComponent(channel.name || '')}`;
         row.innerHTML = `
             <td class="px-4 py-3 border-b border-gray-200">
                 <div class="flex items-center">
                     <span class="h-3 w-3 rounded-full ${statusClass} mr-2"></span>
-                    <span class="channel-name font-medium ${channel.current ? 'text-purple-600 font-bold' : ''}">${channel.name}</span>
+                    <a href="${twitchUrl}" target="_blank" rel="noopener noreferrer" class="channel-name font-medium hover:underline ${channel.current ? 'text-purple-600 font-bold' : ''}">${safeName}</a>
                 </div>
             </td>
-            <td class="px-4 py-3 border-b border-gray-200 game-name">${channel.game || 'Unknown'}</td>
-            <td class="px-4 py-3 border-b border-gray-200 text-right">${channel.status === 'ONLINE' ? channel.viewers.toLocaleString() : '-'}</td>            <td class="px-4 py-3 border-b border-gray-200 text-right">
+            <td class="px-4 py-3 border-b border-gray-200 game-name">${safeGame}</td>
+            <td class="px-4 py-3 border-b border-gray-200 text-right">${channel.status === 'ONLINE' ? _escapeHtml(channel.viewers.toLocaleString()) : '-'}</td>            <td class="px-4 py-3 border-b border-gray-200 text-right">
                 ${channel.has_drops ? '<span class="text-green-500 mr-1"><i class="fas fa-gift"></i></span>' : ''}
-                <button class="watch-channel-btn bg-blue-500 hover:bg-blue-700 text-white py-1 px-2 rounded text-xs" data-channel="${channel.name}">
-                    <i class="fas fa-tv mr-1"></i> Watch <i class="fas fa-external-link-alt text-xs"></i>
+                <button class="watch-channel-btn bg-blue-500 hover:bg-blue-700 text-white py-1 px-2 rounded text-xs" data-channel="${safeName}">
+                    <i class="fas fa-tv mr-1"></i> Watch
                 </button>
             </td>
         `;
         
         channelsTable.appendChild(row);
-    });    // Add event listeners to watch buttons
+    });
+    // Add event listeners to watch buttons
     document.querySelectorAll('.watch-channel-btn').forEach(button => {
         button.addEventListener('click', () => {
             const channelName = button.getAttribute('data-channel');
-            // Only open the URL directly, don't call watchChannel function to avoid errors
-            window.open(`https://www.twitch.tv/${channelName}`, '_blank');
+            if (channelName) {
+                watchChannel(channelName);
+            }
         });
     });
 }
@@ -1430,7 +1440,7 @@ function watchChannel(channelName) {
     showToast('Switching Channel', `Switching to channel: ${channelName}`, 'info');
     
     // Call the API
-    fetch(`/api/set_channel/${channelName}`, {
+    fetch(`/api/set_channel/${encodeURIComponent(channelName)}`, {
         method: 'POST',
         headers: getAuthHeaders()
     })
@@ -1511,25 +1521,9 @@ function updateInventoryUI(data) {
     pendingDrops.innerHTML = '';
     claimedDrops.innerHTML = '';
     
-    // Process drops - check for 100% completed drops and move them to claimed
-    const pendingItems = [];
-    const claimedItems = data.claimed ? [...data.claimed] : [];
-    
-    if (data.pending && data.pending.length > 0) {
-        data.pending.forEach(drop => {
-            // Calculate progress
-            const progress = drop.current_minutes / drop.required_minutes;
-            
-            // If progress is 1.0 (100%), treat it as claimed
-            if (progress >= 1.0) {
-                // Add additional property to show it's auto-moved
-                drop.autoMoved = true;
-                claimedItems.push(drop);
-            } else {
-                pendingItems.push(drop);
-            }
-        });
-    }
+    // Trust backend is_claimed state rather than guessing from 100% progress
+    const pendingItems = Array.isArray(data.pending) ? [...data.pending] : [];
+    const claimedItems = Array.isArray(data.claimed) ? [...data.claimed] : [];
     
     // Create document fragments for better performance
     const pendingFragment = document.createDocumentFragment();
@@ -1590,12 +1584,15 @@ function updateInventoryUI(data) {
 
 // Set up virtual rendering for drops lists - Now defined in lazy-loader.js
     
-// Add event listeners to claim buttons in the pending section
-document.querySelectorAll('.claim-drop-btn').forEach(button => {
-    button.addEventListener('click', () => {
+// Delegated listener so claim buttons rendered dynamically or via virtual scroll work
+document.addEventListener('click', (event) => {
+    const button = event.target.closest('.claim-drop-btn');
+    if (button) {
         const dropId = button.getAttribute('data-drop-id');
-        claimDrop(dropId);
-    });
+        if (dropId) {
+            claimDrop(dropId);
+        }
+    }
 });
 
 // Claim a drop
@@ -1604,7 +1601,7 @@ function claimDrop(dropId) {
     showToast('Claiming Drop', `Attempting to claim drop...`, 'info');
     
     // Call the API
-    fetch(`/api/claim/${dropId}`, {
+    fetch(`/api/claim/${encodeURIComponent(dropId)}`, {
         method: 'POST',
         headers: getAuthHeaders()
     })
@@ -1711,12 +1708,12 @@ function showToast(title, message, type = 'info') {
             </div>
             <div class="ml-3 w-full">
                 <div class="flex justify-between">
-                    <p class="font-bold">${title}</p>
+                    <p class="font-bold">${_escapeHtml(title)}</p>
                     <button class="close-toast ml-4 text-gray-400 hover:text-gray-600">
                         <i class="fas fa-times"></i>
                     </button>
                 </div>
-                <p class="text-sm text-gray-600 mt-1">${message}</p>
+                <p class="text-sm text-gray-600 mt-1">${_escapeHtml(message)}</p>
             </div>
         </div>
     `;

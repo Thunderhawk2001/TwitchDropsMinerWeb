@@ -4,12 +4,12 @@ from typing import Dict, Any, Optional
 from time import sleep
 from datetime import datetime, timezone
 from flask import Flask, render_template, jsonify, request, redirect, url_for, make_response
-from flask_cors import CORS
 import asyncio
 import os
 import re
 import sys
 import logging
+import threading
 import time
 import requests
 import json
@@ -94,11 +94,46 @@ def _get_recent_ws_drop(twitch):
             return ws_drop
     return None
 
+
+def _snapshot_inventory(twitch):
+    inv = getattr(twitch, 'inventory', None)
+    if isinstance(inv, list):
+        return list(inv)
+    return []
+
+
+def _snapshot_channels(twitch):
+    ch = getattr(twitch, 'channels', None)
+    if not ch:
+        return []
+    for _ in range(3):
+        try:
+            return list(ch.copy().values())
+        except RuntimeError:
+            continue
+    return []
+
+
+_LOGIN_LOCK = threading.Lock()
+_LOGIN_ATTEMPTS: dict[str, list[float]] = {}
+_LOGIN_MAX_FAILURES = 5
+_LOGIN_WINDOW_SECONDS = 60
+
+
+def _client_ip() -> str:
+    remote = request.remote_addr or 'unknown'
+    if remote in ('127.0.0.1', '::1') or remote.startswith(('172.', '10.', '192.168.')):
+        forwarded = request.headers.get('X-Forwarded-For', '')
+        if forwarded:
+            first_ip = forwarded.split(',')[0].strip()
+            if first_ip:
+                return first_ip
+    return remote
+
 # Configure Flask app
 app = Flask(__name__, 
     static_folder='static',
     template_folder='templates')
-CORS(app)
 app.config['JSON_SORT_KEYS'] = False
 
 ASSET_VERSION = f"{__version__}-{int(time.time())}"
@@ -134,6 +169,20 @@ def check_setup():
 @app.route('/api/auth/login', methods=['POST'])
 def auth_login():
     """Handle local authentication"""
+    client_ip = _client_ip()
+    now = time.time()
+    with _LOGIN_LOCK:
+        attempts = [t for t in _LOGIN_ATTEMPTS.get(client_ip, []) if now - t < _LOGIN_WINDOW_SECONDS]
+        if attempts:
+            _LOGIN_ATTEMPTS[client_ip] = attempts
+        else:
+            _LOGIN_ATTEMPTS.pop(client_ip, None)
+        if len(attempts) >= _LOGIN_MAX_FAILURES:
+            return jsonify({
+                'success': False,
+                'message': 'Too many failed login attempts. Try again in 60 seconds.'
+            }), 429
+
     data = request.get_json() or {}
     
     username = data.get('username')
@@ -143,6 +192,8 @@ def auth_login():
     if is_setup_needed():
         success, message = create_user(username, password)
         if not success:
+            with _LOGIN_LOCK:
+                _LOGIN_ATTEMPTS.setdefault(client_ip, []).append(time.time())
             return jsonify({
                 'success': False,
                 'message': message
@@ -151,10 +202,15 @@ def auth_login():
         # Regular login
         success, message = validate_credentials(username, password)
         if not success:
+            with _LOGIN_LOCK:
+                _LOGIN_ATTEMPTS.setdefault(client_ip, []).append(time.time())
             return jsonify({
                 'success': False,
                 'message': message
             }), 401
+
+    with _LOGIN_LOCK:
+        _LOGIN_ATTEMPTS.pop(client_ip, None)
     
     # Generate token for API access
     token, expiry = generate_token(username)
@@ -168,10 +224,13 @@ def auth_login():
     })
     
     # Set cookie for web interface
+    is_https = request.is_secure or request.headers.get('X-Forwarded-Proto', '').lower() == 'https'
     response.set_cookie(
         'auth_token', 
         token,
         httponly=True,
+        samesite='Lax',
+        secure=is_https,
         max_age=expiry - int(time.time()),
         path='/'
     )
@@ -182,9 +241,16 @@ def auth_login():
 @auth_required
 def auth_logout(username=None):
     """Handle logout"""
-    token = request.cookies.get('auth_token')
-    if token:
-        revoke_token(token)
+    tokens_to_revoke = set()
+    cookie_tok = request.cookies.get('auth_token')
+    if cookie_tok:
+        tokens_to_revoke.add(cookie_tok)
+    auth_hdr = request.headers.get('Authorization', '')
+    if auth_hdr.startswith('Bearer '):
+        tokens_to_revoke.add(auth_hdr[7:].strip())
+    for tok in tokens_to_revoke:
+        if tok:
+            revoke_token(tok)
         
     response = jsonify({
         'success': True,
@@ -266,7 +332,7 @@ def status(username=None):
 
         # Count pending drops
         inventory_pending = 0
-        for campaign in twitch.inventory:
+        for campaign in _snapshot_inventory(twitch):
             for drop in campaign.drops:
                 if drop.can_claim:
                     inventory_pending += 1
@@ -305,7 +371,7 @@ def campaigns(username=None):
         campaigns_data = []
           # The inventory is a list of DropsCampaign objects in twitch.inventory
         if hasattr(twitch, 'inventory') and isinstance(twitch.inventory, list):
-            for campaign in twitch.inventory:
+            for campaign in _snapshot_inventory(twitch):
                 campaign_data = {
                     'id': campaign.id if hasattr(campaign, 'id') else 'unknown',
                     'name': campaign.name if hasattr(campaign, 'name') else 'Unknown Campaign',
@@ -365,7 +431,7 @@ def campaigns(username=None):
                             'id': drop.id if hasattr(drop, 'id') else 'unknown',
                             'name': drop.name if hasattr(drop, 'name') else 'Unknown Drop',
                             'image_url': image_url,
-                            'claimed': drop.claimed if hasattr(drop, 'claimed') else False,
+                            'claimed': bool(getattr(drop, 'is_claimed', getattr(drop, 'claimed', False))),
                             'current_minutes': drop.current_minutes if hasattr(drop, 'current_minutes') else 0,
                             'required_minutes': drop.required_minutes if hasattr(drop, 'required_minutes') else 0,
                             'remaining_minutes': drop.remaining_minutes if hasattr(drop, 'remaining_minutes') else 0,
@@ -435,10 +501,8 @@ def channels(username=None):
         # Get channel objects — prefer GUI stub list (it mirrors what twitch.py sends)
         if gui and hasattr(gui, 'channels') and hasattr(gui.channels, 'all_channels'):
             channel_list = gui.channels.all_channels
-        elif hasattr(twitch, 'channels'):
-            channel_list = list(twitch.channels.values())
         else:
-            channel_list = []
+            channel_list = _snapshot_channels(twitch)
 
         for channel in channel_list:
             channel_data = {
@@ -477,11 +541,17 @@ def inventory(username=None):
         # Process inventory if it's a list of campaigns (new structure)
         if hasattr(twitch, 'inventory') and isinstance(twitch.inventory, list):
             # Collect all claimed and pending drops from all campaigns
-            for campaign in twitch.inventory:
+            for campaign in _snapshot_inventory(twitch):
                 if not hasattr(campaign, 'drops'):
                     continue
                     
-                for drop in campaign.drops:                    # Get image URL from the first benefit if available
+                for drop in campaign.drops:
+                    is_claimed = bool(getattr(drop, 'is_claimed', getattr(drop, 'claimed', False)))
+                    can_claim = bool(getattr(drop, 'can_claim', False))
+                    req_min = getattr(drop, 'required_minutes', 0)
+                    if not is_claimed and req_min <= 0 and not can_claim:
+                        continue
+                    # Get image URL from the first benefit if available
                     image_url = None
                     if hasattr(drop, 'benefits') and drop.benefits and len(drop.benefits) > 0:
                         image_url = drop.benefits[0].image_url if hasattr(drop.benefits[0], 'image_url') else None
@@ -499,12 +569,13 @@ def inventory(username=None):
                         drop_data['game'] = None
                     
                     # Check if drop is claimed or pending
-                    if hasattr(drop, 'claimed') and drop.claimed:
+                    if is_claimed:
                         drop_data['claim_time'] = drop.claim_time.isoformat() if hasattr(drop, 'claim_time') and drop.claim_time else None
                         inventory_data['claimed'].append(drop_data)
                     else:
+                        drop_data['can_claim'] = can_claim
                         drop_data['progress'] = drop.progress if hasattr(drop, 'progress') else 0
-                        drop_data['required_minutes'] = drop.required_minutes if hasattr(drop, 'required_minutes') else 0
+                        drop_data['required_minutes'] = req_min
                         drop_data['current_minutes'] = drop.current_minutes if hasattr(drop, 'current_minutes') else 0
                         inventory_data['pending'].append(drop_data)
         
@@ -899,7 +970,7 @@ def twitch_check_auth(username=None):
 
                         # Change state to IDLE if possible
                         if hasattr(twitch, 'change_state') and hasattr(State, 'IDLE'):
-                            twitch.change_state(State.IDLE)
+                            _change_miner_state(twitch, State.IDLE)
     
                     
                     # Mark as logged in
@@ -1057,7 +1128,7 @@ def twitch_logout(username=None):
                     
                 # Change state to RELOAD
                 if hasattr(twitch, 'change_state') and hasattr(State, 'RELOAD'):
-                    twitch.change_state(State.RELOAD)
+                    _change_miner_state(twitch, State.RELOAD)
                 
             logger.info("Logout completed successfully")
 
@@ -1084,60 +1155,49 @@ def claim_drop(drop_id, username=None):
         twitch = tdm_instance
         
         # Check if logged in
-        if not hasattr(twitch, '_auth_state') or not hasattr(twitch._auth_state, 'user_id'):
+        if not hasattr(twitch, '_auth_state') or getattr(twitch._auth_state, 'user_id', 0) == 0:
             return jsonify({
                 'success': False,
                 'message': 'Not logged in'
             }), 401
             
-        # Find the drop with the given ID
         found_drop = None
-        
-        # Search in new inventory structure (list of campaigns)
-        if hasattr(twitch, 'inventory') and isinstance(twitch.inventory, list):
-            for campaign in twitch.inventory:
-                if hasattr(campaign, 'drops'):
-                    for drop in campaign.drops:
-                        if hasattr(drop, 'id') and drop.id == drop_id and hasattr(drop, 'can_claim') and drop.can_claim:
-                            found_drop = drop
-                            break
-                    if found_drop:
-                        break
-        # Fallback to old inventory structure
-        elif hasattr(twitch, 'inventory') and hasattr(twitch.inventory, 'pending'):
-            for drop in twitch.inventory.pending:
-                if drop.id == drop_id:
+        for campaign in _snapshot_inventory(twitch):
+            for drop in getattr(campaign, 'drops', ()):
+                if getattr(drop, 'id', None) == drop_id:
                     found_drop = drop
                     break
+            if found_drop is not None:
+                break
         
-        if not found_drop:
+        if found_drop is None:
             return jsonify({
                 'success': False,
                 'message': f'No claimable drop found with ID: {drop_id}'
             }), 404
-            
-        # Check if drop is ready to be claimed in old structure
-        if hasattr(found_drop, 'current_minutes') and hasattr(found_drop, 'required_minutes'):
-            if found_drop.current_minutes < found_drop.required_minutes:
-                return jsonify({
-                    'success': False,
-                    'message': f'Drop is not ready to be claimed: {found_drop.current_minutes}/{found_drop.required_minutes} minutes'
-                }), 400
-        # Or check in new structure with can_claim property
-        elif hasattr(found_drop, 'can_claim') and not found_drop.can_claim:
+
+        if not getattr(found_drop, 'can_claim', False):
             return jsonify({
                 'success': False,
                 'message': 'Drop is not ready to be claimed'
             }), 400
-          # Trigger claim drop in the app
-        # This will force a state change to claim the drop
-        twitch.current_drop = found_drop
-        if hasattr(State, 'INVENTORY_FETCH'):  # Use INVENTORY_FETCH as fallback for DROP_CLAIM
-            _change_miner_state(twitch, State.INVENTORY_FETCH)
-        
+
+        if main_event_loop is not None and main_event_loop.is_running():
+            claimed = asyncio.run_coroutine_threadsafe(
+                found_drop.claim(), main_event_loop
+            ).result(timeout=15)
+        else:
+            claimed = asyncio.run(found_drop.claim())
+
+        if not claimed:
+            return jsonify({
+                'success': False,
+                'message': f'Twitch rejected claim for: {found_drop.name}'
+            }), 502
+
         return jsonify({
-            'success': True, 
-            'message': f'Claiming drop: {found_drop.name}'
+            'success': True,
+            'message': f'Claimed drop: {found_drop.name}'
         })
     except Exception as e:
         logger.error(f"Error claiming drop: {e}")
@@ -1155,29 +1215,29 @@ def set_channel(channel_name, username=None):
         twitch = tdm_instance
         
         # Check if logged in
-        if not hasattr(twitch, '_auth_state') or not hasattr(twitch._auth_state, 'user_id'):
+        if not hasattr(twitch, '_auth_state') or getattr(twitch._auth_state, 'user_id', 0) == 0:
             return jsonify({
                 'success': False,
                 'message': 'Not logged in'
             }), 401
             
-        # Find the channel with the given name
         found_channel = None
-        if hasattr(twitch, 'channels'):
-            for channel in twitch.channels.values():
-                if hasattr(channel, 'name') and channel.name.lower() == channel_name.lower():
-                    found_channel = channel
-                    break
+        target_name = channel_name.lower()
+        for channel in _snapshot_channels(twitch):
+            if getattr(channel, 'name', '').lower() == target_name:
+                found_channel = channel
+                break
         
-        if not found_channel:
+        if found_channel is None:
             return jsonify({
                 'success': False,
                 'message': f'No channel found with name: {channel_name}'
             }), 404
-              # Set the channel and change state to channel watch
-        twitch.current_channel = found_channel
-        if hasattr(twitch, 'change_state') and hasattr(State, 'CHANNEL_SWITCH'):
-            _change_miner_state(twitch, State.CHANNEL_SWITCH)
+
+        if main_event_loop is not None and main_event_loop.is_running():
+            main_event_loop.call_soon_threadsafe(twitch.watch, found_channel)
+        else:
+            twitch.watch(found_channel)
         
         return jsonify({
             'success': True, 
@@ -1460,18 +1520,17 @@ def diagnostic(username=None):
                     break
           # Stats
         stats = {
-            'channels_count': len(twitch.channels) if hasattr(twitch, 'channels') else 0,
+            'channels_count': len(_snapshot_channels(twitch)),
         }
         
         # Count campaigns and drops based on inventory structure
         if hasattr(twitch, 'inventory'):
             if isinstance(twitch.inventory, list):
-                # New inventory structure (list of campaigns)
-                stats['campaigns_count'] = len(twitch.inventory)
+                inv_snapshot = _snapshot_inventory(twitch)
+                stats['campaigns_count'] = len(inv_snapshot)
                 
-                # Count total drops across all campaigns
                 drops_count = 0
-                for campaign in twitch.inventory:
+                for campaign in inv_snapshot:
                     if hasattr(campaign, 'drops'):
                         drops_count += len(campaign.drops)
                 stats['drops_count'] = drops_count
@@ -1525,7 +1584,10 @@ def reload(username=None):
         twitch = tdm_instance
         
         # Reload the miner
-        twitch.reload()
+        if main_event_loop is not None and main_event_loop.is_running():
+            main_event_loop.call_soon_threadsafe(twitch.reload)
+        else:
+            twitch.reload()
         
         return jsonify({
             'success': True,

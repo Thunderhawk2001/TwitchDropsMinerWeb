@@ -1,6 +1,27 @@
 // File: lazy-loader.js - Handles lazy loading of images and content
 // This file contains utility functions for optimizing page performance
 
+function escapeHtml(value) {
+    if (value === null || value === undefined) return '';
+    return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+function safeHttpUrl(url) {
+    if (typeof url !== 'string') return '';
+    const trimmed = url.trim();
+    return /^https?:\/\//i.test(trimmed) ? trimmed : '';
+}
+
+if (typeof window !== 'undefined') {
+    window.escapeHtml = escapeHtml;
+    window.safeHttpUrl = safeHttpUrl;
+}
+
 // Setup lazy loading for images
 function setupLazyLoading() {
     // If Intersection Observer isn't supported, load all images immediately
@@ -175,53 +196,62 @@ function createCampaignCard(campaign) {
     const campaignCard = document.createElement('div');
     campaignCard.className = 'w-full p-4 bg-blue-50 rounded shadow';
     
+    const safeCampaignImage = safeHttpUrl(campaign.image_url);
+    const safeLinkUrl = safeHttpUrl(campaign.link_url);
+    const safeGame = escapeHtml(campaign.game || 'Unknown Game');
+    const safeCampaignName = escapeHtml(campaign.name);
+    const safeStatusText = escapeHtml(statusText);
+
     // Prepare HTML structure for the campaign card
     let cardHTML = `
         <div class="flex flex-col w-full">
             <div class="flex">
                 <!-- Left side with campaign info -->
                 <div class="w-1/4 flex flex-col items-center pr-3">
-                    ${campaign.image_url ? 
+                    ${safeCampaignImage ? 
                     `<div class="mb-2">
-                        <img data-src="${campaign.image_url}" alt="${campaign.name}" class="w-24 h-24 object-cover rounded lazy-image" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3C/svg%3E">
+                        <img data-src="${escapeHtml(safeCampaignImage)}" alt="${safeCampaignName}" class="w-24 h-24 object-cover rounded lazy-image" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3C/svg%3E">
                     </div>` : 
                     `<div class="mb-2 w-24 h-24 bg-gray-200 rounded flex items-center justify-center">
                         <i class="fas fa-gamepad text-gray-400 text-2xl"></i>
                     </div>`}
                     
-                    <h3 class="font-bold text-sm text-center text-gray-800 mb-2">${campaign.game || 'Unknown Game'}</h3>
+                    <h3 class="font-bold text-sm text-center text-gray-800 mb-2">${safeGame}</h3>
                     <div class="text-xs text-center">
-                        ${campaign.start_time ? `<p class="text-gray-600">Starts: ${new Date(campaign.start_time).toLocaleDateString()}</p>` : ''}
-                        ${campaign.end_time ? `<p class="text-gray-600">Ends: ${new Date(campaign.end_time).toLocaleDateString()}</p>` : ''}
+                        ${campaign.start_time ? `<p class="text-gray-600">Starts: ${escapeHtml(new Date(campaign.start_time).toLocaleDateString())}</p>` : ''}
+                        ${campaign.end_time ? `<p class="text-gray-600">Ends: ${escapeHtml(new Date(campaign.end_time).toLocaleDateString())}</p>` : ''}
                     </div>
                     <div class="mt-2 flex flex-col items-center">
-                        <span class="px-2 py-1 rounded text-xs font-semibold ${statusTextColor} bg-opacity-70 ${statusClass}">${statusText}</span>
-                        ${!campaign.linked && campaign.link_url ? `<a href="${campaign.link_url}" target="_blank" rel="noopener noreferrer" class="mt-1 text-xs text-indigo-600 underline">Link Account</a>` : ''}
+                        <span class="px-2 py-1 rounded text-xs font-semibold ${statusTextColor} bg-opacity-70 ${statusClass}">${safeStatusText}</span>
+                        ${!campaign.linked && safeLinkUrl ? `<a href="${escapeHtml(safeLinkUrl)}" target="_blank" rel="noopener noreferrer" class="mt-1 text-xs text-indigo-600 underline">Link Account</a>` : ''}
                     </div>
                 </div>
                 
                 <!-- Right side with drops -->
                 <div class="w-3/4 pl-3 border-l">
-                    <h3 class="font-bold text-base text-gray-800 mb-3">${campaign.name}</h3>
+                    <h3 class="font-bold text-base text-gray-800 mb-3">${safeCampaignName}</h3>
                     
                     ${campaign.drops && campaign.drops.length > 0 ? 
                     `<div class="flex flex-wrap overflow-x-auto pb-2">
                         ${campaign.drops.map(drop => {
                             // Calculate progress percentage and format for display
-                            const progressPct = drop.required_minutes > 0 ? 
-                                Math.round((drop.current_minutes / drop.required_minutes) * 100) : 0;
+                            const reqMin = Number(drop.required_minutes) || 0;
+                            const curMin = Number(drop.current_minutes) || 0;
+                            const progressPct = reqMin > 0 ? Math.min(100, Math.round((curMin / reqMin) * 100)) : 0;
+                            const safeDropImg = safeHttpUrl(drop.image_url);
+                            const safeDropName = escapeHtml(drop.name);
                             
                             return `
                             <div class="mr-4 mb-2 flex flex-col items-center" style="min-width: 100px">
-                                ${drop.image_url ? 
-                                `<img data-src="${drop.image_url}" alt="${drop.name}" class="w-16 h-16 object-cover rounded lazy-image" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3C/svg%3E">` : 
+                                ${safeDropImg ? 
+                                `<img data-src="${escapeHtml(safeDropImg)}" alt="${safeDropName}" class="w-16 h-16 object-cover rounded lazy-image" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3C/svg%3E">` : 
                                 `<div class="w-16 h-16 bg-gray-200 rounded flex items-center justify-center">
                                     <i class="fas fa-gift text-gray-400"></i>
                                 </div>`}
                                 <div class="mt-1 text-xs text-center">
-                                    <p class="font-semibold">${drop.name}</p>
+                                    <p class="font-semibold">${safeDropName}</p>
                                     ${!drop.claimed ? 
-                                    `<p class="text-xs text-gray-600">${progressPct}% of ${drop.required_minutes} min</p>
+                                    `<p class="text-xs text-gray-600">${progressPct}% of ${reqMin} min</p>
                                     <div class="w-full bg-gray-200 rounded-full h-1.5 mt-1">
                                         <div class="bg-green-600 h-1.5 rounded-full" style="width: ${progressPct}%"></div>
                                     </div>` : 
@@ -289,25 +319,28 @@ function setupVirtualRendering(container, data, startIndex) {
 // Helper function to create a drop card
 function createDropCard(drop, type) {
     const dropCard = document.createElement('div');
+    const safeDropName = escapeHtml(drop.name);
+    const safeGame = escapeHtml(drop.game || 'Unknown Game');
+    const safeImageUrl = safeHttpUrl(drop.image_url);
+    const imageHtml = safeImageUrl ? 
+        `<div class="mr-3 flex-shrink-0">
+            <img data-src="${escapeHtml(safeImageUrl)}" alt="${safeDropName}" class="w-16 h-16 object-cover rounded lazy-image" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3C/svg%3E">
+        </div>` : 
+        '';
     
     if (type === 'pending') {
         dropCard.className = 'bg-white rounded shadow mb-4 overflow-hidden';
         
-        // Calculate progress
-        const progress = drop.current_minutes / drop.required_minutes;
-        const percent = Math.round(progress * 100);
-        const isReady = drop.current_minutes >= drop.required_minutes;
+        const reqMin = Number(drop.required_minutes) || 0;
+        const curMin = Number(drop.current_minutes) || 0;
+        const percent = reqMin > 0 ? Math.min(100, Math.round((curMin / reqMin) * 100)) : 0;
+        const canClaim = Boolean(drop.can_claim);
+        const isReady = canClaim || (reqMin > 0 && curMin >= reqMin);
         const statusClass = isReady ? 'bg-green-100 border-green-500' : 'bg-blue-100 border-blue-500';
-        const actionButton = isReady ? 
-            `<button class="claim-drop-btn bg-green-500 hover:bg-green-600 text-white py-1 px-3 rounded text-sm" data-drop-id="${drop.id}">
-                <i class="fas fa-gift mr-1"></i> Claimed
+        const actionButton = canClaim ? 
+            `<button class="claim-drop-btn bg-green-500 hover:bg-green-600 text-white py-1 px-3 rounded text-sm" data-drop-id="${escapeHtml(drop.id)}">
+                <i class="fas fa-gift mr-1"></i> Claim
             </button>` : 
-            '';
-        
-        const imageHtml = drop.image_url ? 
-            `<div class="mr-3 flex-shrink-0">
-                <img data-src="${drop.image_url}" alt="${drop.name}" class="w-16 h-16 object-cover rounded lazy-image" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3C/svg%3E">
-            </div>` : 
             '';
         
         dropCard.innerHTML = `
@@ -317,8 +350,8 @@ function createDropCard(drop, type) {
                     <div class="flex-grow">
                         <div class="flex justify-between items-start w-full">
                             <div>
-                                <h3 class="font-bold text-lg text-gray-800">${drop.name}</h3>
-                                <p class="text-gray-600">${drop.game || 'Unknown Game'}</p>
+                                <h3 class="font-bold text-lg text-gray-800">${safeDropName}</h3>
+                                <p class="text-gray-600">${safeGame}</p>
                             </div>
                             <div>
                                 ${actionButton}
@@ -328,7 +361,7 @@ function createDropCard(drop, type) {
                             <div class="shadow w-full bg-gray-200 rounded">
                                 <div class="bg-purple-600 text-xs leading-none py-1 text-center text-white rounded" style="width: ${percent}%">${percent}%</div>
                             </div>
-                            <p class="mt-1 text-sm text-gray-500">${drop.current_minutes}/${drop.required_minutes} minutes watched</p>
+                            <p class="mt-1 text-sm text-gray-500">${curMin}/${reqMin} minutes watched</p>
                         </div>
                     </div>
                 </div>
@@ -337,19 +370,10 @@ function createDropCard(drop, type) {
     } else {
         dropCard.className = 'bg-green-50 rounded shadow mb-4 border-l-4 border-green-500 p-4';
         
-        // Use the same claimed status badge for all drops in this section
         const statusBadge = '<span class="px-2 py-1 rounded text-xs font-semibold bg-green-100 text-green-800">Claimed</span>';
-        
-        // For auto-moved drops, show completion status; for actually claimed drops, show claim time
-        const timeInfo = drop.autoMoved ?
-            `<p class="mt-2 text-sm text-gray-500">100% Complete</p>` :
-            (drop.claim_time ? `<p class="mt-2 text-sm text-gray-500">Claimed on ${new Date(drop.claim_time).toLocaleString()}</p>` : '');
-        
-        const imageHtml = drop.image_url ? 
-            `<div class="mr-3 flex-shrink-0">
-                <img data-src="${drop.image_url}" alt="${drop.name}" class="w-16 h-16 object-cover rounded lazy-image" src="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 1 1'%3E%3C/svg%3E">
-            </div>` : 
-            '';
+        const timeInfo = drop.claim_time
+            ? `<p class="mt-2 text-sm text-gray-500">Claimed on ${escapeHtml(new Date(drop.claim_time).toLocaleString())}</p>`
+            : '';
         
         dropCard.innerHTML = `
             <div class="flex items-center">
@@ -357,8 +381,8 @@ function createDropCard(drop, type) {
                 <div class="flex-grow">
                     <div class="flex justify-between items-start w-full">
                         <div>
-                            <h3 class="font-bold text-lg text-gray-800">${drop.name}</h3>
-                            <p class="text-gray-600">${drop.game || 'Unknown Game'}</p>
+                            <h3 class="font-bold text-lg text-gray-800">${safeDropName}</h3>
+                            <p class="text-gray-600">${safeGame}</p>
                         </div>
                         ${statusBadge}
                     </div>
