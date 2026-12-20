@@ -40,12 +40,11 @@ _AUTH_PREFIX_RE = re.compile(r"^(?:OAuth|Bearer)\s+", re.IGNORECASE)
 
 
 def _build_twitch_implicit_auth_url(client_id: str) -> str:
-    redirect_params = (
-        f"client_id%3D{client_id}%26"
-        "redirect_uri%3Dhttps%253A%252F%252Fwww.twitch.tv%252F%26"
-        "response_type%3Dtoken"
+    return (
+        f"https://id.twitch.tv/oauth2/authorize?client_id={client_id}"
+        "&redirect_uri=https%3A%2F%2Fwww.twitch.tv%2F"
+        "&response_type=token&scope="
     )
-    return f"https://www.twitch.tv/login?client_id={client_id}&redirect_params={redirect_params}"
 
 
 def _extract_access_token(raw_value: str) -> str | None:
@@ -81,6 +80,13 @@ app = Flask(__name__,
     template_folder='templates')
 CORS(app)
 app.config['JSON_SORT_KEYS'] = False
+
+ASSET_VERSION = f"{__version__}-{int(time.time())}"
+
+
+@app.context_processor
+def inject_asset_version():
+    return {"asset_version": ASSET_VERSION}
 
 # Set up logging
 logger = logging.getLogger('web_interface')
