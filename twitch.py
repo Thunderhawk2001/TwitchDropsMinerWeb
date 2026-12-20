@@ -218,7 +218,7 @@ class _AuthState:
                 delattr(self, attr)
 
     def invalidate(self, *, delete_cookies: bool = False) -> None:
-        self._delattrs("access_token", "user_id")
+        self._delattrs("access_token", "user_id", "login")
         self._logged_in.clear()
         if self._twitch.gui_enabled:
             self._twitch.gui.help._invalidate_button.config(state="disabled")
@@ -232,6 +232,7 @@ class _AuthState:
     def clear(self) -> None:
         self._delattrs(
             "user_id",
+            "login",
             "device_id",
             "session_id",
             "access_token",
@@ -242,8 +243,15 @@ class _AuthState:
             self._twitch.gui.help._invalidate_button.config(state="disabled")
 
     async def _oauth_login(self) -> str:
-        if self._twitch.gui_enabled:
-            login_form: LoginForm = self._twitch.gui.login
+        if not self._twitch.gui_enabled:
+            logger.info("Waiting for Twitch authentication via Web UI...")
+            self._twitch._waiting_for_login = True
+            try:
+                await self._twitch.wait_until_login()
+            finally:
+                self._twitch._waiting_for_login = False
+            raise ReloadRequest()
+        login_form: LoginForm = self._twitch.gui.login
         client_info: ClientInfo = self._twitch._client_type
         headers = {
             "Accept": "application/json",
@@ -437,6 +445,7 @@ class _AuthState:
                             # the access token we have is invalid - clear the cookie and reauth
                             logger.info("Restored session is invalid")
                             assert client_info.CLIENT_URL.host is not None
+                            self._delattrs("access_token", "user_id", "login")
                             jar.clear_domain(client_info.CLIENT_URL.host)
                             continue
                         elif response.status == 200:
@@ -449,11 +458,13 @@ class _AuthState:
                     break
                 # otherwise, we need to delete the entire cookie file and clear the jar
                 logger.info("Cookie client ID mismatch")
+                self._delattrs("access_token", "user_id", "login")
                 jar.clear()
                 COOKIES_PATH.unlink(missing_ok=True)
             else:
                 raise RuntimeError("Login verification failure (step #1)")
             self.user_id = int(validate_response["user_id"])
+            self.login: str | None = validate_response.get("login")
             cookie["persistent"] = str(self.user_id)
             logger.info(f"Login successful, user ID: {self.user_id}")
             if self._twitch.gui_enabled:
@@ -466,7 +477,7 @@ class _AuthState:
         self._logged_in.set()
 
     def invalidate(self, *, delete_cookies: bool = False) -> None:
-        self._delattrs("access_token", "user_id")
+        self._delattrs("access_token", "user_id", "login")
         self._logged_in.clear()
         if self._twitch.gui_enabled:
             self._twitch.gui.help._invalidate_button.config(state="disabled")
@@ -493,9 +504,10 @@ class Twitch:
         # Do not modify the default, safe values.
         self._qgl_limiter = RateLimiter(capacity=5, window=1)
         # Client type, session and auth
-        self._client_type: ClientInfo = ClientType.SMARTBOX
+        self._client_type: ClientInfo = ClientType.ANDROID_APP
         self._session: aiohttp.ClientSession | None = None
         self._auth_state: _AuthState = _AuthState(self)
+        self._waiting_for_login: bool = False
         self.gui_enabled = self.settings.gui_enabled
 
         # GUI
@@ -583,6 +595,36 @@ class Twitch:
 
     def wait_until_login(self) -> abc.Coroutine[Any, Any, Literal[True]]:
         return self._auth_state._logged_in.wait()
+
+    async def apply_web_token(
+        self, access_token: str, user_id: int, login: str | None = None
+    ) -> None:
+        session = await self.get_session()
+        jar = cast(aiohttp.CookieJar, session.cookie_jar)
+        cookie_data: dict[str, str] = {
+            "auth-token": access_token,
+            "persistent": str(user_id),
+        }
+        if hasattr(self._auth_state, "device_id"):
+            cookie_data["unique_id"] = self._auth_state.device_id
+        jar.update_cookies(cookie_data, self._client_type.CLIENT_URL)
+        jar.save(COOKIES_PATH)
+        self._auth_state.access_token = access_token
+        self._auth_state.user_id = user_id
+        self._auth_state.login = login
+        self._auth_state._logged_in.set()
+        if not self._waiting_for_login:
+            self.change_state(State.RELOAD)
+
+    async def web_logout(self) -> None:
+        self._auth_state.invalidate(delete_cookies=True)
+        self.inventory.clear()
+        self._campaigns.clear()
+        self._drops.clear()
+        if hasattr(self, "gui") and self.gui is not None and hasattr(self.gui, "inv"):
+            self.gui.inv.clear()
+        if not self._waiting_for_login:
+            self.change_state(State.RELOAD)
 
     def change_state(self, state: State) -> None:
         if self._state is not State.EXIT:

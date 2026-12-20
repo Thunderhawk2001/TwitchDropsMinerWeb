@@ -5,7 +5,9 @@ from time import sleep
 from datetime import datetime, timezone
 from flask import Flask, render_template, jsonify, request, redirect, url_for, make_response
 from flask_cors import CORS
+import asyncio
 import os
+import re
 import sys
 import logging
 import time
@@ -17,7 +19,7 @@ parent_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.append(parent_dir)
 
 # Import from main project
-from constants import State
+from constants import State, ClientType
 from utils import Game, create_nonce, CHARS_HEX_LOWER
 from version import __version__
 
@@ -31,6 +33,32 @@ from auth import is_setup_needed, create_user, validate_credentials, generate_to
 # Global reference to the TDM instance - will be set by the main app
 tdm_instance = None
 main_event_loop = None
+
+_ACCESS_TOKEN_PARAM_RE = re.compile(r"(?:^|[#?&])access_token=([A-Za-z0-9]+)", re.IGNORECASE)
+_BARE_TOKEN_RE = re.compile(r"^[A-Za-z0-9]{20,64}$")
+_AUTH_PREFIX_RE = re.compile(r"^(?:OAuth|Bearer)\s+", re.IGNORECASE)
+
+
+def _build_twitch_implicit_auth_url(client_id: str) -> str:
+    redirect_params = (
+        f"client_id%3D{client_id}%26"
+        "redirect_uri%3Dhttps%253A%252F%252Fwww.twitch.tv%252F%26"
+        "response_type%3Dtoken"
+    )
+    return f"https://www.twitch.tv/login?client_id={client_id}&redirect_params={redirect_params}"
+
+
+def _extract_access_token(raw_value: str) -> str | None:
+    cleaned = raw_value.strip()
+    if not cleaned:
+        return None
+    cleaned = _AUTH_PREFIX_RE.sub("", cleaned).strip()
+    match = _ACCESS_TOKEN_PARAM_RE.search(cleaned)
+    if match:
+        return match.group(1)
+    if _BARE_TOKEN_RE.fullmatch(cleaned):
+        return cleaned
+    return None
 
 # Initialize the event loop reference
 def initialize(loop, twitch_instance):
@@ -165,7 +193,7 @@ def status(username=None):
         if hasattr(twitch, '_auth_state') and hasattr(twitch._auth_state, 'user_id'):
             user_id = twitch._auth_state.user_id
             if user_id != 0:
-                twitch_username = str(user_id)
+                twitch_username = getattr(twitch._auth_state, 'login', None) or str(user_id)
 
         # Channel info — prefer GUI stub data, fall back to twitch internals
         current_channel = None
@@ -514,24 +542,45 @@ def twitch_login(username=None):
         data = request.get_json() or {}  # Use empty dict if no data provided
         
         twitch = tdm_instance
-          # Check if already logged in
-        if hasattr(twitch, '_auth_state') and hasattr(twitch._auth_state, 'user_id') and twitch._auth_state.user_id != 0:
+        # Check if already logged in
+        if (
+            hasattr(twitch, '_auth_state')
+            and hasattr(twitch._auth_state, 'user_id')
+            and twitch._auth_state.user_id != 0
+            and (
+                not hasattr(twitch._auth_state, '_logged_in')
+                or twitch._auth_state._logged_in.is_set()
+            )
+        ):
             return jsonify({
                 'success': True,
                 'message': 'Already logged in',
-                'username': twitch.username if hasattr(twitch, 'username') else str(twitch._auth_state.user_id)
+                'username': (
+                    getattr(twitch._auth_state, 'login', None)
+                    or getattr(twitch, 'username', None)
+                    or str(twitch._auth_state.user_id)
+                )
             })
             
         # Trigger login in the app
         if not hasattr(twitch, '_auth_state'):
             return jsonify({'error': 'Auth state not available'}), 500
         
+        # Get client info from the instance
+        client_info = twitch._client_type
+
+        if client_info.CLIENT_ID == ClientType.ANDROID_APP.CLIENT_ID:
+            return jsonify({
+                'success': True,
+                'mode': 'implicit_token',
+                'message': 'Open Twitch login and paste the redirect URL or access token',
+                'auth_url': _build_twitch_implicit_auth_url(client_info.CLIENT_ID),
+                'client_id': client_info.CLIENT_ID,
+            })
+
         # Start OAuth device code flow
         # This is an asynchronous operation but we need to handle it synchronously in the Flask route
         # So we'll start the auth process and return the device code info to show in the UI
-        
-        # Get client info from the instance
-        client_info = twitch._client_type
         
         # Create necessary attributes if they don't exist
         if not hasattr(twitch._auth_state, 'device_id'):
@@ -608,6 +657,76 @@ def twitch_login(username=None):
         })
     except Exception as e:
         logger.error(f"Error during login: {e}")
+        return jsonify({'error': str(e)}), 500
+
+
+@app.route('/api/twitch_token_login', methods=['POST'])
+@auth_required
+def twitch_token_login(username=None):
+    """Complete Twitch login using an OAuth implicit-grant redirect URL or access token."""
+    if tdm_instance is None:
+        return jsonify({'error': 'Miner not initialized'}), 503
+
+    try:
+        twitch = tdm_instance
+        if not hasattr(twitch, '_auth_state'):
+            return jsonify({'error': 'Auth state not available'}), 500
+
+        data = request.get_json(silent=True) or {}
+        raw_input = data.get('token') or data.get('url') or ''
+        access_token = _extract_access_token(str(raw_input))
+        if not access_token:
+            return jsonify({
+                'error': (
+                    'No valid access_token found. Make sure you copied the full URL '
+                    'containing #access_token=... after logging in.'
+                )
+            }), 400
+
+        try:
+            validation_response = requests.get(
+                'https://id.twitch.tv/oauth2/validate',
+                headers={'Authorization': f'OAuth {access_token}'},
+                timeout=10,
+            )
+        except Exception as req_error:
+            logger.error(f"Token validation request failed: {req_error}")
+            return jsonify({'error': f'Failed to validate token with Twitch: {req_error}'}), 502
+
+        if validation_response.status_code != 200:
+            return jsonify({'error': 'Twitch rejected this token (invalid or expired).'}), 401
+
+        validation_data = validation_response.json()
+        expected_client_id = twitch._client_type.CLIENT_ID
+        if validation_data.get('client_id') != expected_client_id:
+            return jsonify({
+                'error': (
+                    "Token belongs to a different Twitch client ID. "
+                    "Please use the 'Open Twitch Login' button in Step 1."
+                )
+            }), 400
+
+        user_id = int(validation_data['user_id'])
+        twitch_login = validation_data.get('login')
+
+        if main_event_loop is not None:
+            future = asyncio.run_coroutine_threadsafe(
+                twitch.apply_web_token(access_token, user_id, twitch_login),
+                main_event_loop,
+            )
+            future.result(timeout=15)
+        else:
+            asyncio.run(twitch.apply_web_token(access_token, user_id, twitch_login))
+
+        return jsonify({
+            'success': True,
+            'authorized': True,
+            'user_id': user_id,
+            'username': twitch_login or str(user_id),
+            'message': 'Authorization successful',
+        })
+    except Exception as e:
+        logger.error(f"Error during token login: {e}")
         return jsonify({'error': str(e)}), 500
 
 
@@ -825,7 +944,7 @@ def twitch_validate_auth(username=None):
                     user_id = None
                     username = None
                 else:
-                    username = str(user_id)  # Use user_id as username if we don't have better info            # Consider logged in if:
+                    username = getattr(twitch._auth_state, 'login', None) or str(user_id)            # Consider logged in if:
             # 1. The _logged_in flag is set, AND
             # 2. We have a user_id that is greater than 0
             is_logged_in = is_logged_in_flag and has_user_id and user_id is not None and user_id > 0
@@ -866,40 +985,49 @@ def twitch_logout(username=None):
         
         # Properly clear authentication state
         try:
-            # Clear access token
-            if hasattr(twitch._auth_state, 'access_token'):
-                delattr(twitch._auth_state, 'access_token')
-            
-            # Clear user_id or set to 0
-            if hasattr(twitch._auth_state, 'user_id'):
-                twitch._auth_state.user_id = 0
-            
-            # Clear the logged_in flag if it exists
-            if hasattr(twitch._auth_state, '_logged_in'):
-                twitch._auth_state._logged_in.clear()
-            
-            # Clear cookies related to authentication
-            if hasattr(twitch, '_session') and twitch._session is not None:
-                cookie_jar = twitch._session.cookie_jar
-                client_info = twitch._client_type
-                twitch._auth_state.invalidate()
-                # Clear the auth token from cookies
-                if client_info.CLIENT_URL.host:
-                    cookie_jar.clear_domain(client_info.CLIENT_URL.host)
+            if main_event_loop is not None and hasattr(twitch, 'web_logout'):
+                future = asyncio.run_coroutine_threadsafe(
+                    twitch.web_logout(),
+                    main_event_loop,
+                )
+                future.result(timeout=15)
+            else:
+                # Clear access token
+                if hasattr(twitch._auth_state, 'access_token'):
+                    delattr(twitch._auth_state, 'access_token')
                 
-                # Save the updated cookies
-                from constants import COOKIES_PATH
-                cookie_jar.save(COOKIES_PATH)
+                # Clear user_id or set to 0
+                if hasattr(twitch._auth_state, 'user_id'):
+                    twitch._auth_state.user_id = 0
+                if hasattr(twitch._auth_state, 'login'):
+                    delattr(twitch._auth_state, 'login')
                 
-                logger.info("Auth cookies cleared during logout")
-            
-            # Call invalidate if it exists (for any other cleanup it might do)
-            if hasattr(twitch._auth_state, 'invalidate'):
-                twitch._auth_state.invalidate()
+                # Clear the logged_in flag if it exists
+                if hasattr(twitch._auth_state, '_logged_in'):
+                    twitch._auth_state._logged_in.clear()
                 
-            # Change state to IDLE
-            if hasattr(twitch, 'change_state') and hasattr(State, 'IDLE'):
-                twitch.change_state(State.RELOAD)
+                # Clear cookies related to authentication
+                if hasattr(twitch, '_session') and twitch._session is not None:
+                    cookie_jar = twitch._session.cookie_jar
+                    client_info = twitch._client_type
+                    twitch._auth_state.invalidate()
+                    # Clear the auth token from cookies
+                    if client_info.CLIENT_URL.host:
+                        cookie_jar.clear_domain(client_info.CLIENT_URL.host)
+                    
+                    # Save the updated cookies
+                    from constants import COOKIES_PATH
+                    cookie_jar.save(COOKIES_PATH)
+                    
+                    logger.info("Auth cookies cleared during logout")
+                
+                # Call invalidate if it exists (for any other cleanup it might do)
+                if hasattr(twitch._auth_state, 'invalidate'):
+                    twitch._auth_state.invalidate()
+                    
+                # Change state to RELOAD
+                if hasattr(twitch, 'change_state') and hasattr(State, 'RELOAD'):
+                    twitch.change_state(State.RELOAD)
                 
             logger.info("Logout completed successfully")
 

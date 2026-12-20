@@ -94,13 +94,23 @@
         </div>
         
         <div id="step2" class="hidden">
-            <p>Go to <a id="verification-link" href="#" target="_blank" class="btn">www.twitch.tv/activate</a></p>
-            <p>And enter this code:</p>
-            <div class="code" id="user-code">------</div>
-            <p>This code will expire in <span id="expires">10:00</span>.</p>
-            <div class="status">
-                <div class="status-spinner"></div>
-                <span id="status-message">Waiting for authorization...</span>
+            <div id="device-code-flow">
+                <p>Go to <a id="verification-link" href="#" target="_blank" class="btn">www.twitch.tv/activate</a></p>
+                <p>And enter this code:</p>
+                <div class="code" id="user-code">------</div>
+                <p>This code will expire in <span id="expires">10:00</span>.</p>
+                <div class="status">
+                    <div class="status-spinner"></div>
+                    <span id="status-message">Waiting for authorization...</span>
+                </div>
+            </div>
+            <div id="token-login-flow" class="hidden">
+                <p>1. Open Twitch login in a new tab:</p>
+                <p><a id="twitch-auth-link" href="#" target="_blank" rel="noopener noreferrer" class="btn">Open Twitch Login</a></p>
+                <p>2. After signing in, paste the full redirect URL (containing <code>#access_token=...</code>):</p>
+                <input id="token-input" type="text" autocomplete="off" spellcheck="false" placeholder="https://www.twitch.tv/#access_token=..." style="width: 100%; box-sizing: border-box; padding: 10px; margin: 10px 0; border-radius: 4px; border: 1px solid #444; background: #0e0e10; color: #efeff1;">
+                <button id="submit-token" class="btn" type="button">Complete Login</button>
+                <p id="token-status" class="status"></p>
             </div>
         </div>
         
@@ -131,19 +141,34 @@
             const successMessage = document.getElementById('success-message');
             const closeWindowBtn = document.getElementById('close-window');
             const tryAgainBtn = document.getElementById('try-again');
+            const deviceCodeFlow = document.getElementById('device-code-flow');
+            const tokenLoginFlow = document.getElementById('token-login-flow');
+            const twitchAuthLink = document.getElementById('twitch-auth-link');
+            const tokenInput = document.getElementById('token-input');
+            const submitTokenBtn = document.getElementById('submit-token');
+            const tokenStatus = document.getElementById('token-status');
             
             let pollInterval;
             let sessionId;
             let countdownInterval;
             
+            function getAuthHeaders() {
+                const token = localStorage.getItem('auth_token');
+                return token ? { 'Authorization': `Bearer ${token}` } : {};
+            }
+
             startAuthBtn.addEventListener('click', startAuth);
             closeWindowBtn.addEventListener('click', () => window.close());
             tryAgainBtn.addEventListener('click', resetAuth);
+            submitTokenBtn.addEventListener('click', submitToken);
             
             function resetAuth() {
                 clearInterval(pollInterval);
                 clearInterval(countdownInterval);
                 step3Error.classList.add('hidden');
+                tokenLoginFlow.classList.add('hidden');
+                deviceCodeFlow.classList.remove('hidden');
+                tokenStatus.textContent = '';
                 step1.classList.remove('hidden');
             }
             
@@ -151,16 +176,27 @@
                 try {
                     step1.classList.add('hidden');
                     
-                    const response = await fetch('/api/device_code', {
+                    const response = await fetch('/api/twitch_login', {
                         method: 'POST',
                         headers: {
-                            'Content-Type': 'application/json'
-                        }
+                            'Content-Type': 'application/json',
+                            ...getAuthHeaders()
+                        },
+                        body: JSON.stringify({ initiate: true })
                     });
                     
                     const data = await response.json();
                     
                     if (response.ok && data.success) {
+                        if (data.mode === 'implicit_token') {
+                            deviceCodeFlow.classList.add('hidden');
+                            tokenLoginFlow.classList.remove('hidden');
+                            twitchAuthLink.href = data.auth_url;
+                            step2.classList.remove('hidden');
+                            return;
+                        }
+                        tokenLoginFlow.classList.add('hidden');
+                        deviceCodeFlow.classList.remove('hidden');
                         userCodeEl.textContent = data.user_code;
                         verificationLink.href = data.verification_uri;
                         
@@ -188,6 +224,41 @@
                     }
                 } catch (error) {
                     showError('Network error: ' + error.message);
+                }
+            }
+
+            async function submitToken() {
+                tokenStatus.textContent = 'Validating...';
+                try {
+                    const response = await fetch('/api/twitch_token_login', {
+                        method: 'POST',
+                        headers: {
+                            'Content-Type': 'application/json',
+                            ...getAuthHeaders()
+                        },
+                        body: JSON.stringify({ token: tokenInput.value })
+                    });
+                    const data = await response.json();
+                    if (response.ok && data.success) {
+                        successMessage.textContent = `Login successful! (${data.username})`;
+                        step2.classList.add('hidden');
+                        step3Success.classList.remove('hidden');
+                        try {
+                            if (window.opener && !window.opener.closed) {
+                                window.opener.postMessage({
+                                    type: 'AUTH_SUCCESS',
+                                    userId: data.user_id
+                                }, '*');
+                                setTimeout(() => window.close(), 3000);
+                            }
+                        } catch (e) {
+                            console.error('Error posting message to parent:', e);
+                        }
+                    } else {
+                        tokenStatus.textContent = data.error || 'Invalid token.';
+                    }
+                } catch (error) {
+                    tokenStatus.textContent = 'Network error: ' + error.message;
                 }
             }
             
