@@ -7,7 +7,7 @@ from typing import Any, TypedDict
 from yarl import URL
 
 from utils import json_load, json_save
-from constants import SETTINGS_PATH, DEFAULT_LANG, PriorityMode
+from constants import SETTINGS_PATH, PriorityMode
 
 
 class ParsedArgs(argparse.Namespace):
@@ -44,7 +44,6 @@ class ParsedArgs(argparse.Namespace):
 
 class SettingsFile(TypedDict):
     proxy: URL
-    language: str
     exclude: set[str]
     priority: list[str]
     connection_quality: int
@@ -59,7 +58,6 @@ default_settings: SettingsFile = {
     "priority": [],
     "exclude": set(),
     "connection_quality": 1,
-    "language": DEFAULT_LANG,
     "enable_badges_emotes": False,
     "available_drops_check": False,
     "mine_unlinked_priority": False,
@@ -77,7 +75,6 @@ class Settings:
     logging_level: int
     # from settings file
     proxy: URL
-    language: str
     exclude: set[str]
     priority: list[str]
     connection_quality: int

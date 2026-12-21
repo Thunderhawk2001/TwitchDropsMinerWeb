@@ -1,3 +1,72 @@
+# TwitchDropsMinerWeb (Docker-Only Server Fork)
+
+Schlanker, **reiner Headless-Docker-Fork** von TwitchDropsMiner mit Web-Dashboard für den 24/7-Serverbetrieb.  
+Basiert auf [DevilXD/TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) und [Kaysharp42/TwitchDropsMinerWeb](https://github.com/Kaysharp42/TwitchDropsMinerWeb).
+
+Image: `ghcr.io/thunderhawk2001/twitchdropsminer-web:latest`
+
+> [!NOTE]
+> **Vibecoded-Hinweis:** Dieser Fork wurde überwiegend **vibecoded** (KI-gestützt überarbeitet, entschlackt, repariert und gehärtet), um das Tool zuverlässig und ohne Desktop-Ballast auf einem Linux-Server in Docker betreiben zu können. Änderungen werden über automatisierte Unit-Tests und einen Container-Smoke-Test in GitHub Actions geprüft.
+
+## Was in diesem Fork anders ist
+
+- **Nur Docker / kein Desktop-Ballast:** Tkinter, GTK3, Cairo, Pillow, pystray, Windows-/AppImage-Skripte und ungenutzte Frontend-Reste wurden vollständig entfernt. Das Image ist ein schlankes Single-Stage-`python:3.12-slim` mit nur 7 Python-Paketen.
+- **Funktionierender Twitch-Login im Web-UI:** 2-Schritt-OAuth-Login über den Android-App-Client (Redirect-URL mit `#access_token=...` einfügen) statt des abgekündigten TV-Device-Code-Flows.
+- **Zuverlässigeres 24/7-Farming:**
+  - Schalter für **Badges & Emotes** (ignoriert `0 min` Sub-Only-Drops).
+  - Schalter für **nicht verknüpfte Kampagnen (Unlinked) auf der Priority List**.
+  - Automatischer Weiterlauf nach **100 %-Drops/Badges** (Fallback-Claim & `_watch_complete`) sowie reparierter **65s-GQL-Fallback**.
+  - O(1)-Priority-Sortierung über Dict-Lookup.
+- **Echte Live-Werte & saubere Logs:** Anzeige der realen Datenquelle (`WebSocket` / `GQL` / `Estimated`), `Drop ID`, `X / Y min`, Ping und letzter Fehlermeldung. `werkzeug`-Polling-Logs sind auf `WARNING` gedämpft; Claim- und Statusmeldungen landen über `TwitchDrops` im Log.
+- **Persistenz über Container-Restarts:** Alle persistenten Dateien liegen unter `/data` (`settings.json`, `cookies.jar`, `credentials.json`, `blacklist.json`, `.env` mit `JWT_SECRET`) und werden Symlink-sicher atomar gespeichert.
+- **Gehärtete Web-Auth & CI:** Argon2 + JWT, Login-Rate-Limiting, Logout-Token-Blacklist, XSS-Escaping, kein offenes CORS. Jeder Push auf `master` baut das Image, führt `tests/test_core.py` sowie einen `/login`-Smoke-Test im Container aus und pusht nach GHCR.
+
+## Quick Start
+
+### Docker Compose
+
+```yaml
+services:
+  twitch-drops-miner:
+    image: ghcr.io/thunderhawk2001/twitchdropsminer-web:latest
+    container_name: twitchdropsminer-web
+    restart: unless-stopped
+    ports:
+      - "8080:8080"
+    volumes:
+      - ./data:/data
+    environment:
+      - TZ=Europe/Berlin
+      - DOCKER_CONTAINER=true
+```
+
+### Docker run
+
+```bash
+docker run -d \
+  --name twitchdropsminer-web \
+  --restart unless-stopped \
+  -p 8080:8080 \
+  -v ./data:/data \
+  -e TZ=Europe/Berlin \
+  ghcr.io/thunderhawk2001/twitchdropsminer-web:latest
+```
+
+### Ersteinrichtung
+
+1. Web-UI unter `http://<server>:8080` öffnen und beim ersten Aufruf einen Dashboard-Benutzer anlegen.
+2. Im Tab **Login** per **Open Twitch Login** einloggen und die vollständige Redirect-URL (`https://www.twitch.tv/#access_token=...`) einfügen.
+3. Im Tab **Settings** die **Priority List**, den **Priority Mode** sowie optional **Enable Badges & Emotes campaigns** / **Mine unlinked campaigns for Priority List games** setzen und speichern.
+
+> [!TIP]
+> Die `JWT_SECRET`-Umgebungsvariable wird beim ersten Start automatisch in `/data/.env` erzeugt, sofern sie leer ist.
+
+---
+
+## Archiv: Ursprüngliche README (Upstream / Vorheriger Fork)
+
+> Die folgenden Abschnitte stammen unverändert aus der ursprünglichen README und beziehen sich teilweise auf entfernte Desktop-/Windows-/AppImage-Funktionen.
+
 # Twitch Drops Miner Web
 
 This application allows you to AFK mine timed Twitch drops, without having to worry about switching channels when the one you were watching goes offline, claiming the drops, or even receiving the stream data itself. This helps you save on bandwidth and hassle.

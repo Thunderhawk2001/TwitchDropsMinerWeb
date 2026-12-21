@@ -33,7 +33,6 @@ if [ ! -f /data/settings.json ]; then
         "__type": "set",
         "data": []
     },
-    "language": "",
     "priority": [],
     "priority_mode": {
         "__type": "PriorityMode",

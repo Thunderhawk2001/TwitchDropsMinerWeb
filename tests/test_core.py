@@ -192,6 +192,7 @@ class TestCoreLogic(unittest.TestCase):
                         "tray_notifications": True,
                         "dark_mode": True,
                         "gui_enabled": True,
+                        "language": "Deutsch",
                     }
                 ),
                 encoding="utf-8",
@@ -202,7 +203,13 @@ class TestCoreLogic(unittest.TestCase):
                 s = settings_mod.Settings(settings_mod.ParsedArgs())
                 s.save(force=True)
                 saved = json.loads(cfg.read_text(encoding="utf-8"))
-                for removed_key in ("autostart_tray", "tray_notifications", "dark_mode", "gui_enabled"):
+                for removed_key in (
+                    "autostart_tray",
+                    "tray_notifications",
+                    "dark_mode",
+                    "gui_enabled",
+                    "language",
+                ):
                     self.assertNotIn(removed_key, saved)
                 self.assertEqual(saved["priority"], ["ARC Raiders"])
             finally:
@@ -215,6 +222,16 @@ class TestCoreLogic(unittest.TestCase):
         with self.assertLogs("TwitchDrops", level="INFO") as captured:
             client.print("Claimed drop: Test Reward")
         self.assertTrue(any("Claimed drop: Test Reward" in msg for msg in captured.output))
+
+    def test_translate_in_memory_messages(self) -> None:
+        from exceptions import MinerException
+        from translate import _
+
+        self.assertIn("{drop}", _("status", "claimed_drop"))
+        self.assertIn("CAPTCHA", _("error", "captcha"))
+        self.assertEqual(_("status", "exiting"), "Exiting...")
+        with self.assertRaises(MinerException):
+            _("does", "not", "exist")
 
 
 @unittest.skipUnless(HAS_REAL_WEB_DEPS, "Flask/PyJWT/argon2/dotenv not installed on host")

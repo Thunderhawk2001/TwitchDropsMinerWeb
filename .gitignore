@@ -1,37 +1,18 @@
 # Cache files
 __pycache__
 .mypy_cache
-# Build and dist files
-/build
-/dist
-/*.exe
-/*.zip
-/*.tmp
-/Twitch Drops Miner
-# Dev files
+# Runtime and local data
 *.new
-/env
 /cache
+/data/
 /*.jar
 log.txt
 /dump.dat
 /lock.file
 **/settings.json
-!/data/settings.json
-/lang/English.json
-# AppImage
-/AppDir
-/appimage-builder
-/appimage-build
-/*.AppImage
-/*.AppImage.zsync
-# IDE files
-/.idea
-data/cookies.jar
-data/credentials.json
-data/blacklist.json
 .env
 credentials.json
 blacklist.json
+# IDE / OS files
+/.idea
 .DS_Store
-*.app

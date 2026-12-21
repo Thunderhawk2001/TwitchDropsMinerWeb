@@ -915,14 +915,12 @@ def settings(username=None):
         twitch = tdm_instance
         settings_data = {
             'proxy': str(twitch.settings.proxy) if hasattr(twitch, 'settings') else '',
-            'language': twitch.settings.language if hasattr(twitch, 'settings') else '',
             'exclude': list(twitch.settings.exclude) if hasattr(twitch, 'settings') else [],
             'priority': twitch.settings.priority if hasattr(twitch, 'settings') else [],
             'connection_quality': twitch.settings.connection_quality if hasattr(twitch, 'settings') else 1,
             'enable_badges_emotes': twitch.settings.enable_badges_emotes if hasattr(twitch, 'settings') else False,
             'mine_unlinked_priority': twitch.settings.mine_unlinked_priority if hasattr(twitch, 'settings') else False,
             'priority_mode': twitch.settings.priority_mode.name if hasattr(twitch, 'settings') else 'PRIORITY_ONLY',
-            'available_languages': [],  # TODO: expose from translate.py if needed
             'available_games': list(set(game.name for game in twitch.inventory_games())) if hasattr(twitch, 'inventory_games') else []
         }
         
@@ -957,9 +955,6 @@ def update_settings(username=None):
         if 'proxy' in data:
             from yarl import URL
             twitch.settings.proxy = URL(data['proxy'])
-            
-        if 'language' in data:
-            twitch.settings.language = data['language']
 
         if 'enable_badges_emotes' in data:
             twitch.settings.enable_badges_emotes = bool(data['enable_badges_emotes'])

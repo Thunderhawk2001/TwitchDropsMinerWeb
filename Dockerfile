@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y \
     --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /app/logs /app/cache /app/lang /data \
+    && mkdir -p /app/logs /app/cache /data \
     && chmod 755 /data
 
 COPY requirements.txt /app/
@@ -23,7 +23,6 @@ RUN pip install --no-cache-dir -r /app/requirements.txt \
 
 COPY *.py ./
 COPY web/ ./web/
-COPY lang/ ./lang/
 COPY .env.example ./
 COPY docker-entrypoint.sh /app/
 RUN chmod +x /app/docker-entrypoint.sh

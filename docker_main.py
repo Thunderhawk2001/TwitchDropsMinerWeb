@@ -134,7 +134,7 @@ async def main():
                 loop.remove_signal_handler(signal.SIGTERM)
             except:
                 pass
-        client.print(_("gui", "status", "exiting"))
+        client.print(_("status", "exiting"))
         await client.shutdown()
     
     print(f"DEBUG: Returning exit status: {exit_status}")

@@ -50,8 +50,6 @@ def _merge_vars(base_vars: JsonType, vars: JsonType) -> None:
 
 # Base Paths
 WORKING_DIR = Path(__file__).resolve().parent
-# Translations path
-LANG_PATH = Path(WORKING_DIR, "lang")
 # Other Paths
 LOG_PATH = Path(WORKING_DIR, "log.txt")
 DUMP_PATH = Path(WORKING_DIR, "dump.dat")
@@ -77,8 +75,6 @@ WS_TOPICS_LIMIT = 50
 TOPICS_PER_CHANNEL = 2
 MAX_TOPICS = (MAX_WEBSOCKETS * WS_TOPICS_LIMIT) - BASE_TOPICS
 MAX_CHANNELS = MAX_TOPICS // TOPICS_PER_CHANNEL
-# Misc
-DEFAULT_LANG = "English"
 # Intervals and Delays
 PING_INTERVAL = timedelta(minutes=3)
 PING_TIMEOUT = timedelta(seconds=10)

@@ -1,13 +1,13 @@
 services:  
   twitch-drops-miner: 
-    image: ${DOCKER_REGISTRY:-ghcr.io}/kaysharp42/twitchdropsminer-web:${TAG:-latest}
+    image: ${DOCKER_REGISTRY:-ghcr.io}/thunderhawk2001/twitchdropsminer-web:${TAG:-latest}
     build:
       context: .
       dockerfile: Dockerfile
       args:
         BUILDKIT_INLINE_CACHE: 1
       cache_from:
-        - ${DOCKER_REGISTRY:-ghcr.io}/kaysharp42/twitchdropsminer-web:${TAG:-latest}
+        - ${DOCKER_REGISTRY:-ghcr.io}/thunderhawk2001/twitchdropsminer-web:${TAG:-latest}
     container_name: twitchdropsminer-web
     restart: unless-stopped
     ports:

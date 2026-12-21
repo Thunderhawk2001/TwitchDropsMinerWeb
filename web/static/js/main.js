@@ -1835,24 +1835,6 @@ function updateSettingsUI(data) {
         connectionQualitySelect.value = data.connection_quality.toString();
     }
     
-    // Update Language select
-    const languageSelect = document.getElementById('language-select');
-    if (languageSelect && data.language && data.available_languages) {
-        // Clear existing options
-        languageSelect.innerHTML = '';
-        
-        // Add available languages
-        data.available_languages.forEach(lang => {
-            const option = document.createElement('option');
-            option.value = lang;
-            option.textContent = lang;
-            languageSelect.appendChild(option);
-        });
-        
-        // Set current language
-        languageSelect.value = data.language;
-    }
-    
     // Update proxy field
     const proxyInput = document.getElementById('proxy-input');
     if (proxyInput) {
@@ -2196,7 +2178,6 @@ function saveSettings(reloadAfterSave = false) {
     const settings = {
         priority_mode: document.getElementById('priority-mode').value,
         proxy: document.getElementById('proxy-input').value,
-        language: document.getElementById('language-select').value,
         connection_quality: parseInt(document.getElementById('connection-quality').value, 10),
         enable_badges_emotes: document.getElementById('enable-badges-emotes-checkbox') ? document.getElementById('enable-badges-emotes-checkbox').checked : false,
         mine_unlinked_priority: document.getElementById('mine-unlinked-priority-checkbox') ? document.getElementById('mine-unlinked-priority-checkbox').checked : false,
