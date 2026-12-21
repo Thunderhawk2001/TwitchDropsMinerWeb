@@ -34,7 +34,7 @@ if __name__ == "__main__":
 
     from translate import _
     from twitch import Twitch
-    from settings import Settings
+    from settings import Settings, ParsedArgs
     from version import __version__
     from exceptions import CaptchaRequired
     from utils import lock_file, resource_path, set_root_icon
@@ -69,43 +69,6 @@ if __name__ == "__main__":
                 super().exit(status, message)  # sys.exit(2)
             finally:
                 messagebox.showerror("Argument Parser Error", self._message.getvalue())
-
-    class ParsedArgs(argparse.Namespace):
-        _verbose: int
-        _debug_ws: bool
-        _debug_gql: bool
-        log: bool
-        tray: bool
-        dump: bool
-        # Web interface options
-        enable_web: bool = False
-        web_host: str = "127.0.0.1"
-        web_port: int = 8080
-
-        @property
-        def log_level(self) -> int:
-            return min(self._verbose, 4)
-
-        @property
-        def debug_ws(self) -> int:
-            """
-            If the debug flag is True, return DEBUG.
-            If the main logging level is DEBUG, return INFO to avoid seeing raw messages.
-            Otherwise, return NOTSET to inherit the global logging level.
-            """
-            if self._debug_ws:
-                return logging.DEBUG
-            elif self._verbose >= 4:
-                return logging.INFO
-            return logging.NOTSET
-
-        @property
-        def debug_gql(self) -> int:
-            if self._debug_gql:
-                return logging.DEBUG
-            elif self._verbose >= 4:
-                return logging.INFO
-            return logging.NOTSET
 
     # Initialize variables
     exit_status = 0
@@ -199,6 +162,7 @@ if __name__ == "__main__":
 
         # suppress urllib3 debug warnings
         logging.getLogger("urllib3").setLevel(logging.WARNING)
+        logging.getLogger("werkzeug").setLevel(logging.WARNING)
         # suppress PIL debug info spam
         logging.getLogger("PIL").setLevel(logging.INFO)
         # suppress py warning coming from browser.py (from obviated dependency of aiohttp)

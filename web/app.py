@@ -1,7 +1,6 @@
 from __future__ import annotations
 from pathlib import Path
 from typing import Dict, Any, Optional
-from time import sleep
 from datetime import datetime, timezone
 from flask import Flask, render_template, jsonify, request, redirect, url_for, make_response
 import asyncio
@@ -12,7 +11,8 @@ import logging
 import platform as platform_mod
 import threading
 import time
-import requests
+import urllib.error
+import urllib.request
 import json
 
 # Add parent directory to path for imports
@@ -20,8 +20,7 @@ parent_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.append(parent_dir)
 
 # Import from main project
-from constants import State, ClientType, LOG_PATH
-from utils import Game, create_nonce, CHARS_HEX_LOWER
+from constants import State, LOG_PATH
 from version import __version__
 
 # Make sure the current directory is in the path so we can import auth.py
@@ -46,6 +45,19 @@ def _build_twitch_implicit_auth_url(client_id: str) -> str:
         "&redirect_uri=https%3A%2F%2Fwww.twitch.tv%2F"
         "&response_type=token&scope="
     )
+
+
+def _validate_twitch_oauth_token(access_token: str) -> tuple[int, dict[str, Any]]:
+    req = urllib.request.Request(
+        "https://id.twitch.tv/oauth2/validate",
+        headers={"Authorization": f"OAuth {access_token}"},
+        method="GET",
+    )
+    try:
+        with urllib.request.urlopen(req, timeout=10) as resp:
+            return resp.status, json.loads(resp.read().decode("utf-8"))
+    except urllib.error.HTTPError as http_err:
+        return http_err.code, {}
 
 
 def _extract_access_token(raw_value: str) -> str | None:
@@ -410,34 +422,6 @@ def campaigns(username=None):
                         campaign_data['drops'].append(drop_data)
                 
                 campaigns_data.append(campaign_data)
-        # Fallback for older structure if inventory is not a list
-        elif hasattr(twitch, 'inventory') and hasattr(twitch.inventory, 'campaigns'):
-            if isinstance(twitch.inventory.campaigns, dict):
-                for campaign in twitch.inventory.campaigns.values():
-                    campaign_data = {
-                        'id': campaign.id if hasattr(campaign, 'id') else 'unknown',
-                        'name': campaign.name if hasattr(campaign, 'name') else 'Unknown Campaign',
-                        'game': None,
-                        'status': 'UNKNOWN',
-                        'start_time': None,
-                        'end_time': None,
-                        'drops_count': 0,
-                        'drops': []
-                    }
-                    campaigns_data.append(campaign_data)
-            elif isinstance(twitch.inventory.campaigns, list):
-                for campaign in twitch.inventory.campaigns:
-                    campaign_data = {
-                        'id': campaign.id if hasattr(campaign, 'id') else 'unknown',
-                        'name': campaign.name if hasattr(campaign, 'name') else 'Unknown Campaign',
-                        'game': None,
-                        'status': 'UNKNOWN',
-                        'start_time': None,
-                        'end_time': None,
-                        'drops_count': 0,
-                        'drops': []
-                    }
-                    campaigns_data.append(campaign_data)
         
         return jsonify(campaigns_data)
     except Exception as e:
@@ -537,54 +521,6 @@ def inventory(username=None):
                         drop_data['required_minutes'] = req_min
                         drop_data['current_minutes'] = drop.current_minutes if hasattr(drop, 'current_minutes') else 0
                         inventory_data['pending'].append(drop_data)
-        
-        # Fallback to old structure
-        else:
-            # Add claimed drops
-            if hasattr(twitch, 'inventory') and hasattr(twitch.inventory, 'claimed'):                
-                for drop in twitch.inventory.claimed:
-                    # Get image URL from the first benefit if available
-                    image_url = None
-                    if hasattr(drop, 'benefits') and drop.benefits and len(drop.benefits) > 0:
-                        image_url = drop.benefits[0].image_url if hasattr(drop.benefits[0], 'image_url') else None
-                    
-                    drop_data = {
-                        'id': drop.id if hasattr(drop, 'id') else 'unknown',
-                        'name': drop.name if hasattr(drop, 'name') else 'Unknown Drop',
-                        'image_url': image_url,
-                        'claim_time': drop.claim_time.isoformat() if hasattr(drop, 'claim_time') and drop.claim_time else None,
-                    }
-                    
-                    # Add game info if available
-                    if hasattr(drop, 'campaign') and drop.campaign and hasattr(drop.campaign, 'game') and drop.campaign.game:
-                        drop_data['game'] = drop.campaign.game.name if hasattr(drop.campaign.game, 'name') else 'Unknown Game'
-                    else:
-                        drop_data['game'] = None
-                    
-                    inventory_data['claimed'].append(drop_data)
-                      # Add pending drops
-            if hasattr(twitch, 'inventory') and hasattr(twitch.inventory, 'pending'):
-                for drop in twitch.inventory.pending:
-                    # Get image URL from the first benefit if available
-                    image_url = None
-                    if hasattr(drop, 'benefits') and drop.benefits and len(drop.benefits) > 0:
-                        image_url = drop.benefits[0].image_url if hasattr(drop.benefits[0], 'image_url') else None
-                    
-                    drop_data = {
-                        'id': drop.id if hasattr(drop, 'id') else 'unknown',
-                        'name': drop.name if hasattr(drop, 'name') else 'Unknown Drop',
-                        'image_url': image_url,
-                        'progress': drop.current_minutes if hasattr(drop, 'current_minutes') else 0,
-                        'required_minutes': drop.required_minutes if hasattr(drop, 'required_minutes') else 0,
-                    }
-                    
-                    # Add game info if available
-                    if hasattr(drop, 'campaign') and drop.campaign and hasattr(drop.campaign, 'game') and drop.campaign.game:
-                        drop_data['game'] = drop.campaign.game.name if hasattr(drop.campaign.game, 'name') else 'Unknown Game'
-                    else:
-                        drop_data['game'] = None
-                    
-                    inventory_data['pending'].append(drop_data)
                     
         return jsonify(inventory_data)
     except Exception as e:
@@ -629,92 +565,12 @@ def twitch_login(username=None):
         # Get client info from the instance
         client_info = twitch._client_type
 
-        if client_info.CLIENT_ID == ClientType.ANDROID_APP.CLIENT_ID:
-            return jsonify({
-                'success': True,
-                'mode': 'implicit_token',
-                'message': 'Open Twitch login and paste the redirect URL or access token',
-                'auth_url': _build_twitch_implicit_auth_url(client_info.CLIENT_ID),
-                'client_id': client_info.CLIENT_ID,
-            })
-
-        # Start OAuth device code flow
-        # This is an asynchronous operation but we need to handle it synchronously in the Flask route
-        # So we'll start the auth process and return the device code info to show in the UI
-        
-        # Create necessary attributes if they don't exist
-        if not hasattr(twitch._auth_state, 'device_id'):
-            # Generate a device ID if not exists
-            twitch._auth_state.device_id = create_nonce(CHARS_HEX_LOWER, 16)
-            
-        # Prepare headers for OAuth request  
-        headers = {
-            "Accept": "application/json",
-            "Accept-Encoding": "gzip",
-            "Accept-Language": "en-US",
-            "Cache-Control": "no-cache",
-            "Client-Id": client_info.CLIENT_ID,
-            "Host": "id.twitch.tv",
-            "Origin": str(client_info.CLIENT_URL),
-            "Pragma": "no-cache",
-            "Referer": str(client_info.CLIENT_URL),
-            "User-Agent": client_info.USER_AGENT,
-            "X-Device-Id": twitch._auth_state.device_id,
-        }
-          # Make request to get device code
-        try:
-            logger.info(f"Making OAuth device request with client ID: {client_info.CLIENT_ID}")
-            session = requests.Session()
-            response = session.post(
-                "https://id.twitch.tv/oauth2/device",
-                headers=headers,
-                data={
-                    "client_id": client_info.CLIENT_ID,
-                    "scopes": ""
-                },
-                timeout=10,
-            )
-            
-            if response.status_code != 200:
-                error_msg = f"Failed to get device code: {response.text}"
-                logger.error(error_msg)
-                return jsonify({'error': error_msg}), 500
-                
-            logger.info("Successfully received device code from Twitch")
-        except Exception as req_error:
-            error_msg = f"Request to Twitch OAuth endpoint failed: {str(req_error)}"
-            logger.error(error_msg)
-            return jsonify({'error': error_msg}), 500
-            
-        # Parse response
-        response_json = response.json()
-        device_code = response_json["device_code"]
-        user_code = response_json["user_code"]
-        verification_uri = response_json["verification_uri"]
-        interval = response_json["interval"]
-        expires_in = response_json["expires_in"]
-          # Store these values in session for later use
-        session_data = {
-            'device_code': device_code,
-            'client_id': client_info.CLIENT_ID,
-            'interval': interval,
-            'expires_at': time.time() + expires_in
-        }
-        
-        # Save this data to use in the polling endpoint
-        if not hasattr(app.config, 'get'):
-            # Initialize the OAUTH_SESSION if app.config doesn't have get method
-            app.config.update({'OAUTH_SESSION': session_data})
-        else:
-            app.config['OAUTH_SESSION'] = session_data
-          # Return the information needed for the frontend
         return jsonify({
             'success': True,
-            'message': 'Please authorize this device on Twitch',
-            'verification_uri': verification_uri,
-            'user_code': user_code,
-            'interval': interval,
-            'expires_in': expires_in
+            'mode': 'implicit_token',
+            'message': 'Open Twitch login and paste the redirect URL or access token',
+            'auth_url': _build_twitch_implicit_auth_url(client_info.CLIENT_ID),
+            'client_id': client_info.CLIENT_ID,
         })
     except Exception as e:
         logger.error(f"Error during login: {e}")
@@ -745,19 +601,14 @@ def twitch_token_login(username=None):
             }), 400
 
         try:
-            validation_response = requests.get(
-                'https://id.twitch.tv/oauth2/validate',
-                headers={'Authorization': f'OAuth {access_token}'},
-                timeout=10,
-            )
+            status_code, validation_data = _validate_twitch_oauth_token(access_token)
         except Exception as req_error:
             logger.error(f"Token validation request failed: {req_error}")
             return jsonify({'error': f'Failed to validate token with Twitch: {req_error}'}), 502
 
-        if validation_response.status_code != 200:
+        if status_code != 200:
             return jsonify({'error': 'Twitch rejected this token (invalid or expired).'}), 401
 
-        validation_data = validation_response.json()
         expected_client_id = twitch._client_type.CLIENT_ID
         if validation_data.get('client_id') != expected_client_id:
             return jsonify({
@@ -791,191 +642,6 @@ def twitch_token_login(username=None):
         return jsonify({'error': str(e)}), 500
 
 
-@app.route('/api/twitch_check_auth', methods=['GET'])
-@auth_required
-def twitch_check_auth(username=None):
-    """Poll for OAuth device code authorization status"""
-    if tdm_instance is None:
-        return jsonify({'error': 'Miner not initialized'}), 503
-        
-    try:
-        # Check if we have an active OAuth session
-        oauth_session = app.config.get('OAUTH_SESSION')
-        if not oauth_session:
-            return jsonify({'error': 'No active OAuth session'}), 400
-            
-        # Check if the session has expired
-        if time.time() > oauth_session.get('expires_at', 0):
-            app.config['OAUTH_SESSION'] = None
-            return jsonify({'error': 'OAuth session expired', 'expired': True}), 400
-            
-        twitch = tdm_instance
-        client_info = twitch._client_type
-            
-        # Prepare headers
-        headers = {
-            "Accept": "application/json",
-            "Accept-Encoding": "gzip",
-            "Accept-Language": "en-US",
-            "Cache-Control": "no-cache",
-            "Client-Id": client_info.CLIENT_ID,
-            "Host": "id.twitch.tv",
-            "Origin": str(client_info.CLIENT_URL),
-            "Pragma": "no-cache", 
-            "Referer": str(client_info.CLIENT_URL),
-            "User-Agent": client_info.USER_AGENT,
-            "X-Device-Id": twitch._auth_state.device_id,
-        }
-        
-        # Make request to check token status
-        session = requests.Session()
-        response = session.post(
-            "https://id.twitch.tv/oauth2/token",
-            headers=headers,
-            data={
-                "client_id": oauth_session['client_id'],
-                "device_code": oauth_session['device_code'],
-                "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
-            },
-            timeout=10,
-        )
-        
-        if response.status_code == 200:
-            # Success - user has authorized
-            response_json = response.json()
-            access_token = response_json["access_token"]
-            twitch._auth_state.access_token = access_token
-              # The invalidate() method only removes the access token attribute but doesn't trigger validation
-            # We need to manually handle cookie creation to complete the login
-            try:
-                # Save the auth token to cookie
-                if hasattr(twitch, '_session') and twitch._session:
-                    # Get the cookie jar from session
-                    jar = twitch._session.cookie_jar
-                    client_info = twitch._client_type
-                    
-                    # Create and set the auth cookie
-                    cookie = {"auth-token": access_token}
-                    jar.update_cookies(cookie, client_info.CLIENT_URL)
-                    
-                    # Set device_id if not already set
-                    if hasattr(twitch._auth_state, 'device_id'):
-                        cookie["unique_id"] = twitch._auth_state.device_id
-                    
-                    # Save cookies to disk
-                    from constants import COOKIES_PATH
-                    jar.save(COOKIES_PATH)
-                    
-                    # Mark as logged in and save the fact we're currently validating
-                    if hasattr(twitch._auth_state, '_logged_in'):
-                        twitch._auth_state._logged_in.set()
-                        app.config['VALIDATING_AUTH'] = True
-                        logger.info("Auth token saved to cookies, login event set")
-                
-                # Set session to None so we don't keep polling
-                app.config['OAUTH_SESSION'] = None                # Instead of running validation in a separate thread with its own event loop,
-                # we'll set up necessary attributes directly to complete the login process
-                try:
-                    if not hasattr(twitch._auth_state, 'session_id'):
-                        # Generate a session ID if not exists
-                        from utils import create_nonce, CHARS_HEX_LOWER
-                        twitch._auth_state.session_id = create_nonce(CHARS_HEX_LOWER, 16)
-                     # Get the actual user_id by validating the access token
-                    access_token = twitch._auth_state.access_token
-                    validation_headers = {"Authorization": f"OAuth {access_token}"}
-                    validation_session = requests.Session()
-                    validation_response = validation_session.get(
-                        "https://id.twitch.tv/oauth2/validate",
-                        headers=validation_headers,
-                        timeout=10,
-                    )
-
-                    if validation_response.status_code == 200:
-                        validation_data = validation_response.json()
-                        # Set the actual user_id from the validation response
-                        twitch._auth_state.user_id = int(validation_data["user_id"])
-                        logger.info(f"Got actual user ID: {twitch._auth_state.user_id}")
-                    else:
-                        # If validation fails, log out instead of using temporary ID
-                        logger.warning("Could not validate token, logging out")
-
-                        # Clear access token
-                        if hasattr(twitch._auth_state, 'access_token'):
-                            delattr(twitch._auth_state, 'access_token')
-
-                        # Reset user_id to 0
-                        twitch._auth_state.user_id = 0
-
-                        # Clear the logged_in flag
-                        if hasattr(twitch._auth_state, '_logged_in'):
-                            twitch._auth_state._logged_in.clear()
-
-                        # Clear cookies related to authentication
-                        if hasattr(twitch, '_session') and twitch._session is not None:
-                            cookie_jar = twitch._session.cookie_jar
-                            client_info = twitch._client_type
-                            # Clear the auth token from cookies
-                            if hasattr(client_info, 'CLIENT_URL') and client_info.CLIENT_URL.host:
-                                cookie_jar.clear_domain(client_info.CLIENT_URL.host)
-
-                            # Save the updated cookies
-                            from constants import COOKIES_PATH
-                            cookie_jar.save(COOKIES_PATH)
-
-                        # Call invalidate if it exists
-                        if hasattr(twitch._auth_state, 'invalidate'):
-                            twitch._auth_state.invalidate()
-
-                        # Set validation state to complete and clear OAuth session
-                        app.config['VALIDATING_AUTH'] = False
-                        app.config['OAUTH_SESSION'] = None
-
-                        # Change state to IDLE if possible
-                        if hasattr(twitch, 'change_state') and hasattr(State, 'IDLE'):
-                            _change_miner_state(twitch, State.IDLE)
-    
-                    
-                    # Mark as logged in
-                    if hasattr(twitch._auth_state, '_logged_in'):
-                        twitch._auth_state._logged_in.set()
-                    
-                    logger.info("Auth token saved, login event set. User now has temporary ID.")
-                    
-                    # Set validation state to complete
-                    app.config['VALIDATING_AUTH'] = False
-                    
-                except Exception as e:
-                    logger.error(f"Error setting up auth state: {e}")
-                    app.config['VALIDATING_AUTH'] = False
-                
-                # Trigger a state change to force the app to reload with the new auth
-                twitch.save(force=True)
-            except Exception as e:
-                logger.error(f"Error setting cookie during login: {e}")
-            return jsonify({
-                'success': True,
-                'message': 'Authorization successful',
-                'authorized': True
-            })
-        elif response.status_code == 400:
-            # User hasn't entered the code yet
-            return jsonify({
-                'success': True,
-                'message': 'Waiting for authorization',
-                'authorized': False
-            })
-        else:
-            # Some other error
-            return jsonify({
-                'error': f'Error checking authorization: {response.text}',
-                'authorized': False
-            }), 500
-
-    except Exception as e:
-        logger.error(f"Error checking auth status: {e}")
-        return jsonify({'error': str(e)}), 500
-
-
 @app.route('/api/twitch_validate_auth', methods=['GET'])
 @auth_required
 def twitch_validate_auth(username=None):
@@ -986,8 +652,7 @@ def twitch_validate_auth(username=None):
     try:
         twitch = tdm_instance
         
-        # Check if validation is still in progress
-        validating = app.config.get('VALIDATING_AUTH', False)
+        validating = False
           # Get current username from auth_state if available
         username = None
         user_id = None
@@ -1486,22 +1151,15 @@ def diagnostic(username=None):
         }
         
         # Count campaigns and drops based on inventory structure
-        if hasattr(twitch, 'inventory'):
-            if isinstance(twitch.inventory, list):
-                inv_snapshot = _snapshot_inventory(twitch)
-                stats['campaigns_count'] = len(inv_snapshot)
-                
-                drops_count = 0
-                for campaign in inv_snapshot:
-                    if hasattr(campaign, 'drops'):
-                        drops_count += len(campaign.drops)
-                stats['drops_count'] = drops_count
-            else:
-                # Old inventory structure
-                stats['campaigns_count'] = len(twitch.inventory.campaigns) if hasattr(twitch.inventory, 'campaigns') else 0
-                claimed_count = len(twitch.inventory.claimed) if hasattr(twitch.inventory, 'claimed') else 0
-                pending_count = len(twitch.inventory.pending) if hasattr(twitch.inventory, 'pending') else 0
-                stats['drops_count'] = claimed_count + pending_count
+        if hasattr(twitch, 'inventory') and isinstance(twitch.inventory, list):
+            inv_snapshot = _snapshot_inventory(twitch)
+            stats['campaigns_count'] = len(inv_snapshot)
+            
+            drops_count = 0
+            for campaign in inv_snapshot:
+                if hasattr(campaign, 'drops'):
+                    drops_count += len(campaign.drops)
+            stats['drops_count'] = drops_count
         
         return jsonify({
             'system_info': system_info,
@@ -1557,46 +1215,6 @@ def reload(username=None):
         })
     except Exception as e:
         logger.error(f"Error reloading miner: {e}")
-        return jsonify({'error': str(e)}), 500
-
-
-@app.route('/api/twitch_cancel_auth', methods=['POST'])
-@auth_required
-def twitch_cancel_auth(username=None):
-    """Handle cancellation of OAuth authentication process"""
-    if tdm_instance is None:
-        return jsonify({'error': 'Miner not initialized'}), 503
-    
-    try:
-        twitch = tdm_instance
-        
-        # Clear OAuth session
-        app.config['OAUTH_SESSION'] = None
-        
-        # If auth state exists, ensure it's properly invalidated
-        if hasattr(twitch, '_auth_state'):
-            # Remove access_token if it exists
-            if hasattr(twitch._auth_state, 'access_token'):
-                twitch._auth_state.invalidate()
-            else:
-                # Even if there's no access_token, we still need to clear the logged_in flag
-                if hasattr(twitch._auth_state, '_logged_in'):
-                    twitch._auth_state._logged_in.clear()
-            
-            # Make sure user_id is reset to 0 if it exists
-            if hasattr(twitch._auth_state, 'user_id'):
-                twitch._auth_state.user_id = 0
-        
-        # Reset validation state if it exists
-        app.config['VALIDATING_AUTH'] = False
-        
-        logger.info("OAuth authentication cancelled by user")
-        return jsonify({
-            'success': True,
-            'message': 'Authentication cancelled'
-        })
-    except Exception as e:
-        logger.error(f"Error handling auth cancellation: {e}")
         return jsonify({'error': str(e)}), 500
 
 

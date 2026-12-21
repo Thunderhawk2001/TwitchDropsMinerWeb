@@ -8,6 +8,7 @@ import sys
 import tempfile
 import types
 import unittest
+from unittest.mock import patch
 
 REPO_ROOT = pathlib.Path(__file__).resolve().parent.parent
 WEB_DIR = REPO_ROOT / "web"
@@ -18,23 +19,7 @@ if str(WEB_DIR) not in sys.path:
 
 
 def _ensure_minimal_import_stubs() -> None:
-    """Provide stubs only when optional GUI/web deps are absent or lack system libs."""
-    try:
-        import _tkinter  # noqa: F401
-    except ImportError:
-        sys.modules.setdefault("tkinter", types.ModuleType("tkinter"))
-    try:
-        import PIL.ImageTk  # noqa: F401
-    except ImportError:
-        pil = types.ModuleType("PIL")
-        pil.__path__ = []
-        imgtk = types.ModuleType("PIL.ImageTk")
-        imgtk.PhotoImage = object
-        sys.modules["PIL"] = pil
-        sys.modules["PIL.Image"] = types.ModuleType("PIL.Image")
-        sys.modules["PIL.ImageTk"] = imgtk
-    if importlib.util.find_spec("pystray") is None:
-        sys.modules.setdefault("pystray", types.ModuleType("pystray"))
+    """Provide stubs only when optional async deps are absent on the host."""
     if importlib.util.find_spec("aiohttp") is None:
         sys.modules.setdefault("aiohttp", types.ModuleType("aiohttp"))
     if importlib.util.find_spec("yarl") is None:
@@ -173,6 +158,27 @@ class TestCoreLogic(unittest.TestCase):
         self.assertFalse(logo._base_earn_conditions())
         self.assertFalse(logo.is_claimed)
 
+    def test_parsed_args_and_no_gui_imports(self) -> None:
+        import logging
+
+        args = settings_mod.ParsedArgs()
+        self.assertEqual(args.log_level, 0)
+        self.assertEqual(args.debug_ws, logging.NOTSET)
+        self.assertEqual(args.debug_gql, logging.NOTSET)
+
+        args._verbose = 5
+        self.assertEqual(args.log_level, 4)
+        self.assertEqual(args.debug_ws, logging.INFO)
+        self.assertEqual(args.debug_gql, logging.INFO)
+
+        args._debug_ws = True
+        args._debug_gql = True
+        self.assertEqual(args.debug_ws, logging.DEBUG)
+        self.assertEqual(args.debug_gql, logging.DEBUG)
+
+        self.assertNotIn("PIL", sys.modules)
+        self.assertNotIn("pystray", sys.modules)
+
 
 @unittest.skipUnless(HAS_REAL_WEB_DEPS, "Flask/PyJWT/argon2/dotenv not installed on host")
 class TestWebApp(unittest.TestCase):
@@ -302,6 +308,40 @@ class TestWebApp(unittest.TestCase):
             self.assertTrue(sys_info["platform"])
             self.assertTrue(sys_info["python_short"])
             self.assertIn("Sample boom", sys_info["last_error"])
+        finally:
+            self.webapp.tdm_instance = prev_tdm
+
+    def test_twitch_token_login_validation(self) -> None:
+        login_res = self.client.post("/api/auth/login", json={"username": "admin", "password": "pw"})
+        token = login_res.get_json()["token"]
+        headers = {"Authorization": f"Bearer {token}"}
+        twitch_token = "abc123def456ghi789jkl012"
+
+        prev_tdm = self.webapp.tdm_instance
+        self.webapp.tdm_instance = types.SimpleNamespace(
+            _auth_state=types.SimpleNamespace(user_id=0),
+            _client_type=types.SimpleNamespace(CLIENT_ID="expected-client-id"),
+        )
+        try:
+            with patch.object(self.webapp, "_validate_twitch_oauth_token", return_value=(401, {})):
+                bad_res = self.client.post(
+                    "/api/twitch_token_login",
+                    headers=headers,
+                    json={"token": twitch_token},
+                )
+                self.assertEqual(bad_res.status_code, 401)
+
+            with patch.object(
+                self.webapp,
+                "_validate_twitch_oauth_token",
+                return_value=(200, {"client_id": "wrong-client-id", "user_id": "42"}),
+            ):
+                wrong_client_res = self.client.post(
+                    "/api/twitch_token_login",
+                    headers=headers,
+                    json={"token": twitch_token},
+                )
+                self.assertEqual(wrong_client_res.status_code, 400)
         finally:
             self.webapp.tdm_instance = prev_tdm
 

@@ -7,26 +7,23 @@ This file is designed to run the application in web mode without GUI dependencie
 """
 
 # Standard library imports
-import io
 import os
 import sys
 import signal
 import asyncio
 import logging
-import argparse
 import warnings
 import traceback
 import threading
-from pathlib import Path
 
 # Import application modules
 from web.app import run_web_server, initialize
 from translate import _
 from twitch import Twitch
-from settings import Settings, default_settings
+from settings import Settings, ParsedArgs
 from version import __version__
 from exceptions import CaptchaRequired
-from utils import lock_file, json_load, json_save
+from utils import lock_file
 from constants import LOG_PATH, LOCK_PATH, CALL
 
 # Try to improve SSL support
@@ -50,44 +47,12 @@ logging.basicConfig(
     encoding="utf-8",
     filemode="a",
 )
+logging.getLogger("werkzeug").setLevel(logging.WARNING)
 
 # Suppress warnings
 warnings.simplefilter("default", ResourceWarning)
 warnings.filterwarnings("ignore", "unclosed", ResourceWarning)
 warnings.filterwarnings("ignore", "Unclosed.*<ssl.SSLSocket.*>", ResourceWarning)
-
-# Define ParsedArgs class to ensure compatibility with Settings class
-class ParsedArgs(argparse.Namespace):
-    _verbose: int
-    _debug_ws: bool
-    _debug_gql: bool
-    log: bool
-    tray: bool
-    dump: bool
-    # Web interface options
-    enable_web: bool = False
-    web_host: str = "127.0.0.1"
-    web_port: int = 8080
-
-    @property
-    def log_level(self) -> int:
-        return min(getattr(self, '_verbose', 0), 4)
-
-    @property
-    def debug_ws(self) -> int:
-        if getattr(self, '_debug_ws', False):
-            return logging.DEBUG
-        elif getattr(self, '_verbose', 0) >= 4:
-            return logging.INFO
-        return logging.NOTSET
-
-    @property
-    def debug_gql(self) -> int:
-        if getattr(self, '_debug_gql', False):
-            return logging.DEBUG
-        elif getattr(self, '_verbose', 0) >= 4:
-            return logging.INFO
-        return logging.NOTSET
 
 async def main():
     # Create logger for the main process

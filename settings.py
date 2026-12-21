@@ -1,14 +1,46 @@
 from __future__ import annotations
 
-from typing import Any, TypedDict, TYPE_CHECKING
+import argparse
+import logging
+from typing import Any, TypedDict
 
 from yarl import URL
 
 from utils import json_load, json_save
 from constants import SETTINGS_PATH, DEFAULT_LANG, PriorityMode
 
-if TYPE_CHECKING:
-    from main import ParsedArgs
+
+class ParsedArgs(argparse.Namespace):
+    _verbose: int
+    _debug_ws: bool
+    _debug_gql: bool
+    log: bool
+    tray: bool
+    dump: bool
+    # Web interface options
+    enable_web: bool = False
+    web_host: str = "127.0.0.1"
+    web_port: int = 8080
+
+    @property
+    def log_level(self) -> int:
+        return min(getattr(self, "_verbose", 0), 4)
+
+    @property
+    def debug_ws(self) -> int:
+        if getattr(self, "_debug_ws", False):
+            return logging.DEBUG
+        elif getattr(self, "_verbose", 0) >= 4:
+            return logging.INFO
+        return logging.NOTSET
+
+    @property
+    def debug_gql(self) -> int:
+        if getattr(self, "_debug_gql", False):
+            return logging.DEBUG
+        elif getattr(self, "_verbose", 0) >= 4:
+            return logging.INFO
+        return logging.NOTSET
 
 
 class SettingsFile(TypedDict):
