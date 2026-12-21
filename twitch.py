@@ -809,6 +809,15 @@ class Twitch:
                         for drop in campaign.drops:
                             if drop.can_claim:
                                 await drop.claim()
+                            elif (
+                                not drop.is_claimed
+                                and drop.required_minutes > 0
+                                and drop.real_current_minutes >= drop.required_minutes
+                            ):
+                                await drop.generate_claim()
+                                if not await drop.claim():
+                                    drop.claim_id = None
+                                    drop._watch_complete = True
                 # figure out which games we want
                 self.wanted_games.clear()
                 exclude = self.settings.exclude
@@ -1058,6 +1067,44 @@ class Twitch:
         with suppress(asyncio.TimeoutError):
             await asyncio.wait_for(self._watching_restart.wait(), timeout=delay)
 
+    async def _handle_completed_drop(
+        self, drop: TimedDrop, channel: Channel | None
+    ) -> bool:
+        """Fallback when a drop reaches required_minutes without a websocket drop-claim event."""
+        if (
+            drop.is_claimed
+            or drop._watch_complete
+            or drop.required_minutes <= 0
+            or drop.real_current_minutes < drop.required_minutes
+        ):
+            return False
+        now = time()
+        if drop._completed_at is None:
+            drop._completed_at = now
+            return False
+        if now - drop._completed_at < 30:
+            return False
+        drop._completed_at = now
+        had_claim_id = drop.claim_id is not None
+        if not had_claim_id:
+            await drop.generate_claim()
+        if await drop.claim():
+            logger.info(f"Claimed completed drop via fallback: {drop.name}")
+            if drop.campaign.can_earn(channel):
+                self.restart_watching()
+            else:
+                self.change_state(State.INVENTORY_FETCH)
+            return True
+        if not had_claim_id:
+            drop.claim_id = None
+        drop._watch_complete = True
+        logger.info(
+            f"Drop reached {drop.real_current_minutes}/{drop.required_minutes} "
+            f"without claim event ({drop.name}); reloading inventory"
+        )
+        self.change_state(State.INVENTORY_FETCH)
+        return True
+
     @task_wrapper(critical=True)
     async def _watch_loop(self) -> NoReturn:
         interval: float = WATCH_INTERVAL.total_seconds()
@@ -1119,6 +1166,7 @@ class Twitch:
                             f"{gql_drop.current_minutes}/{gql_drop.required_minutes})"
                         )
                         logger.log(CALL, f"Drop progress from GQL: {drop_text}")
+                        await self._handle_completed_drop(gql_drop, channel)
                         handled = True
                         last_update_time = now
 
@@ -1126,7 +1174,14 @@ class Twitch:
                 # right now, and then bump up the minutes on it's drops
                 if not handled:
                     if (active_campaign := self.get_active_campaign(channel)) is not None:
-                        active_campaign.bump_minutes(channel)
+                        active_drop = active_campaign.first_drop
+                        if (
+                            active_drop is not None
+                            and active_drop.real_current_minutes >= active_drop.required_minutes
+                        ):
+                            await self._handle_completed_drop(active_drop, channel)
+                        else:
+                            active_campaign.bump_minutes(channel)
                         # NOTE: This usually gets overwritten below
                         drop_text = f"Unknown drop ({active_campaign.game})"
                         if (active_drop := active_campaign.first_drop) is not None:
@@ -1219,6 +1274,8 @@ class Twitch:
         )
 
     def watch(self, channel: Channel, *, update_status: bool = True):
+        if self.watching_channel.get_with_default(None) != channel:
+            self._last_drop_update = None
         if self.gui_enabled:
             self.gui.tray.change_icon("active")
             self.gui.channels.set_watching(channel)
@@ -1229,6 +1286,7 @@ class Twitch:
                 self.gui.status.update(status_text)
 
     def stop_watching(self):
+        self._last_drop_update = None
         if self.gui_enabled:
             self.gui.clear_drop()
             self.gui.channels.clear_watching()
@@ -1416,15 +1474,16 @@ class Twitch:
         if drop is not None and drop.can_earn(self.watching_channel.get_with_default(None)):
             # the received payload is for the drop we expected
             drop.update_minutes(message["data"]["current_progress_min"])
+            await self._handle_completed_drop(drop, self.watching_channel.get_with_default(None))
 
     @task_wrapper
     async def process_notifications(self, user_id: int, message: JsonType):
         if message["type"] == "create-notification":
             data: JsonType = message["data"]["notification"]
-            if data["type"] in (
-                "user_drop_reward_reminder_notification",  # drop confirmation
-                "quests_viewer_reward_campaign_earned_emote",  # emote confirmation
-                # badge confirmation?
+            notif_type = str(data.get("type", ""))
+            if (
+                notif_type == "user_drop_reward_reminder_notification"
+                or notif_type.startswith("quests_viewer_reward_campaign_earned")
             ):
                 self.change_state(State.INVENTORY_FETCH)
                 await self.gql_request(

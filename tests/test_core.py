@@ -135,6 +135,44 @@ class TestCoreLogic(unittest.TestCase):
         self.assertTrue(make_campaign("Star Citizen", False, [(30, entitlement)], s_unlinked).eligible)
         self.assertFalse(make_campaign("Other", False, [(30, entitlement)], s_unlinked).eligible)
 
+    def test_watch_complete_stops_earning_without_faking_claimed(self) -> None:
+        camp = object.__new__(inventory.DropsCampaign)
+        badge_benefit = types.SimpleNamespace(id="b1", name="ARC Logo", type=inventory.BenefitType.BADGE)
+        sub_benefit = types.SimpleNamespace(id="b2", name="ARC Duck", type=inventory.BenefitType.BADGE)
+
+        logo = object.__new__(inventory.TimedDrop)
+        logo.campaign = camp
+        logo.id = "d_logo"
+        logo.benefits = [badge_benefit]
+        logo.precondition_drops = []
+        logo.is_claimed = False
+        logo.required_minutes = 30
+        logo.real_current_minutes = 30
+        logo.extra_current_minutes = 0
+        logo._watch_complete = False
+        logo._completed_at = None
+
+        duck = object.__new__(inventory.TimedDrop)
+        duck.campaign = camp
+        duck.id = "d_duck"
+        duck.benefits = [sub_benefit]
+        duck.precondition_drops = []
+        duck.is_claimed = False
+        duck.required_minutes = 0
+        duck.real_current_minutes = 0
+        duck.extra_current_minutes = 0
+        duck._watch_complete = False
+        duck._completed_at = None
+
+        camp.timed_drops = {logo.id: logo, duck.id: duck}
+
+        self.assertTrue(logo._base_earn_conditions())
+        self.assertFalse(duck._base_earn_conditions())
+
+        logo._watch_complete = True
+        self.assertFalse(logo._base_earn_conditions())
+        self.assertFalse(logo.is_claimed)
+
 
 @unittest.skipUnless(HAS_REAL_WEB_DEPS, "Flask/PyJWT/argon2/dotenv not installed on host")
 class TestWebApp(unittest.TestCase):
