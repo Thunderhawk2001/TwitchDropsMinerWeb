@@ -9,6 +9,7 @@ import os
 import re
 import sys
 import logging
+import platform as platform_mod
 import threading
 import time
 import requests
@@ -305,6 +306,7 @@ def status(username=None):
 
         icon_state = 'active' if watching_channel is not None else 'idle'
 
+        last_at = getattr(twitch, '_last_progress_at', None) if active_drop else None
         current_status = {
             'state': state_name,
             'status_message': status_message,
@@ -313,6 +315,9 @@ def status(username=None):
             'current_game': current_game,
             'current_channel_status': current_channel_status,
             'current_drop': current_drop,
+            'drop_id': getattr(active_drop, 'id', None) if active_drop else None,
+            'drop_source': (getattr(twitch, '_last_progress_source', None) or 'Inventory') if active_drop else None,
+            'drop_last_update': last_at.isoformat() if last_at is not None else None,
             'drop_progress': drop_progress,
             'time_remaining': time_remaining,
             'inventory_pending': inventory_pending,
@@ -1445,10 +1450,21 @@ def diagnostic(username=None):
     
     try:
         twitch = tdm_instance          # System information
+        last_error = 'None'
+        if LOG_PATH.exists():
+            try:
+                with LOG_PATH.open('r', encoding='utf-8', errors='replace') as f:
+                    for ln in f:
+                        if ' [ERROR] ' in ln:
+                            last_error = ln.strip()[:120]
+            except OSError:
+                pass
         system_info = {
             'version': __version__,
-            'platform': sys.platform,
+            'platform': f"{platform_mod.system()} {platform_mod.machine()}",
             'python_version': sys.version,
+            'python_short': platform_mod.python_version(),
+            'last_error': last_error,
             'build_date': datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             'is_release': os.environ.get("RELEASE_BUILD") == "true"
         }
@@ -1593,16 +1609,16 @@ def active_drop(username=None):
 
     try:
         twitch = tdm_instance
-        source = 'gql'
         watching_channel = twitch.watching_channel.get_with_default(None)
         drop = twitch.get_active_drop(watching_channel)
         if drop is None and watching_channel is not None:
             drop = _get_recent_ws_drop(twitch)
-            if drop is not None:
-                source = 'websocket'
 
         if drop is None:
             return jsonify({'active_drop': None})
+
+        source = getattr(twitch, '_last_progress_source', None) or 'Inventory'
+        last_at = getattr(twitch, '_last_progress_at', None)
 
         # Get image URL from the first benefit
         image_url = None
@@ -1618,7 +1634,7 @@ def active_drop(username=None):
             'required_minutes': drop.required_minutes,
             'remaining_minutes': drop.remaining_minutes,
             'progress_percentage': drop.progress_percentage if hasattr(drop, 'progress_percentage') else round(drop.progress * 100),
-            'last_update': datetime.now(timezone.utc).isoformat(),
+            'last_update': last_at.isoformat() if last_at is not None else None,
             'drop_id': getattr(drop, 'id', None),
             'image_url': image_url,
         }

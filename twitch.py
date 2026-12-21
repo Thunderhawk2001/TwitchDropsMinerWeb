@@ -525,6 +525,8 @@ class Twitch:
         self._mnt_task: asyncio.Task[None] | None = None
         self._last_drop_update = None  # To store the latest WebSocket drop update
         self._last_ws_drop_time: float = 0.0
+        self._last_progress_source: str | None = None
+        self._last_progress_at: datetime | None = None
 
     async def get_session(self) -> aiohttp.ClientSession:
         if (session := self._session) is not None:
@@ -1161,6 +1163,8 @@ class Twitch:
                     gql_drop: TimedDrop | None = self._drops.get(drop_data["dropID"])
                     if gql_drop is not None and gql_drop.can_earn(channel):
                         gql_drop.update_minutes(drop_data["currentMinutesWatched"])
+                        self._last_progress_source = "GQL"
+                        self._last_progress_at = datetime.now(timezone.utc)
                         drop_text: str = (
                             f"{gql_drop.name} ({gql_drop.campaign.game}, "
                             f"{gql_drop.current_minutes}/{gql_drop.required_minutes})"
@@ -1182,6 +1186,8 @@ class Twitch:
                             await self._handle_completed_drop(active_drop, channel)
                         else:
                             active_campaign.bump_minutes(channel)
+                            self._last_progress_source = "Estimated"
+                            self._last_progress_at = datetime.now(timezone.utc)
                         # NOTE: This usually gets overwritten below
                         drop_text = f"Unknown drop ({active_campaign.game})"
                         if (active_drop := active_campaign.first_drop) is not None:
@@ -1276,6 +1282,8 @@ class Twitch:
     def watch(self, channel: Channel, *, update_status: bool = True):
         if self.watching_channel.get_with_default(None) != channel:
             self._last_drop_update = None
+            self._last_progress_source = None
+            self._last_progress_at = None
         if self.gui_enabled:
             self.gui.tray.change_icon("active")
             self.gui.channels.set_watching(channel)
@@ -1287,6 +1295,8 @@ class Twitch:
 
     def stop_watching(self):
         self._last_drop_update = None
+        self._last_progress_source = None
+        self._last_progress_at = None
         if self.gui_enabled:
             self.gui.clear_drop()
             self.gui.channels.clear_watching()
@@ -1463,6 +1473,8 @@ class Twitch:
 
         # Store the latest drop update for the web API
         self._last_ws_drop_time = time()
+        self._last_progress_source = "WebSocket"
+        self._last_progress_at = datetime.now(timezone.utc)
         self._last_drop_update = {
             "drop": drop,
             "drop_id": drop_id,

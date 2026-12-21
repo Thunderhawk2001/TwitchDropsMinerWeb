@@ -56,14 +56,60 @@ function fetchActiveDropData() {
 // Expose the function to the window object for access from main.js
 window.fetchActiveDropData = fetchActiveDropData;
 
+function setAdvancedDropFields({ source = null, dropId = null, rawProgress = null, lastUpdateIso = null } = {}) {
+    const sourceEl = document.getElementById('drop-data-source');
+    const idEl = document.getElementById('drop-id');
+    const rawEl = document.getElementById('drop-raw-progress');
+    const lastEl = document.getElementById('drop-last-update');
+
+    if (sourceEl) sourceEl.textContent = source || '--';
+    if (idEl) idEl.textContent = dropId || '--';
+    if (rawEl) rawEl.textContent = rawProgress || '--';
+    if (lastEl) {
+        lastEl.textContent = lastUpdateIso
+            ? new Date(lastUpdateIso).toLocaleTimeString()
+            : '--';
+    }
+}
+
+window.setAdvancedDropFields = setAdvancedDropFields;
+
 // Update the UI with drop progress data
 function updateDropProgressUI(data) {
-    // Exit if no drop data available
-    if (!data || data.error || data.active_drop === null) {
+    if (!data || data.error) {
+        return;
+    }
+
+    if (data.active_drop === null) {
+        const currentDropEl = document.getElementById('current-drop');
+        if (currentDropEl) {
+            currentDropEl.textContent = 'None';
+            currentDropEl.classList.add('text-gray-500');
+        }
+        const progressBar = document.getElementById('drop-progress-bar');
+        if (progressBar) {
+            progressBar.style.width = '0%';
+            progressBar.textContent = '0%';
+        }
+        const progressText = document.getElementById('drop-progress-text');
+        if (progressText) {
+            progressText.textContent = '';
+        }
+        updateDropImage(null);
+        setAdvancedDropFields({});
         return;
     }
     
     // Update drop name
+    const currentDropEl = document.getElementById('current-drop');
+    if (currentDropEl) {
+        currentDropEl.textContent = data.name || 'None';
+        if (data.name) {
+            currentDropEl.classList.remove('text-gray-500');
+        } else {
+            currentDropEl.classList.add('text-gray-500');
+        }
+    }
     const dropValue = document.getElementById('drop-value');
     if (dropValue) {
         dropValue.textContent = data.name || 'None';
@@ -102,6 +148,16 @@ function updateDropProgressUI(data) {
     if (progressText && data.remaining_minutes !== undefined) {
         progressText.textContent = `Time remaining: ${data.remaining_minutes} minutes`;
     }
+
+    const rawProgress = (data.current_minutes !== undefined && data.required_minutes !== undefined)
+        ? `${data.current_minutes} / ${data.required_minutes} min`
+        : '--';
+    setAdvancedDropFields({
+        source: data.source,
+        dropId: data.drop_id,
+        rawProgress,
+        lastUpdateIso: data.last_update,
+    });
     
     // We've removed the timestamp display that showed "Updated X seconds ago (websocket)"
     const lastSyncElement = document.getElementById('last-drop-sync');

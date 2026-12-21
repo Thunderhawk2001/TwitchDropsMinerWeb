@@ -936,6 +936,7 @@ function updateStatusUIError() {
 
 // Fetch diagnostic information
 function fetchDiagnostics() {
+    const startedAt = performance.now();
     return new Promise((resolve) => {
         fetch('/api/diagnostic', {
             headers: getAuthHeaders()
@@ -951,8 +952,9 @@ function fetchDiagnostics() {
                     throw new Error(data.error);
                 }
                 
-                // Update diagnostic UI
-                updateDiagnosticUI(data);
+                // Update diagnostic UI with real HTTP round-trip latency
+                const rttMs = Math.round(performance.now() - startedAt);
+                updateDiagnosticUI(data, rttMs);
                 resolve(data);
             })
             .catch(error => {
@@ -973,7 +975,8 @@ function updateDiagnosticUIError() {
         'login-status': el => { if (el) el.innerHTML = '<span class="h-3 w-3 rounded-full bg-red-500 mr-2"></span>Error'; },
         'campaigns-count': el => { if (el) el.textContent = '0'; },
         'channels-count': el => { if (el) el.textContent = '0'; },
-        'drops-count': el => { if (el) el.textContent = '0'; }
+        'drops-count': el => { if (el) el.textContent = '0'; },
+        'connection-ping': el => { if (el) el.textContent = '--'; }
     };
     
     // Update all elements with null checks
@@ -1374,6 +1377,22 @@ function updateStatusUI(data) {
             currentDrop.classList.remove('text-gray-500');
         }
     }
+
+    if (typeof window.setAdvancedDropFields === 'function') {
+        if (data.current_drop) {
+            const rawProgress = (typeof data.drop_progress === 'string' && data.drop_progress.includes('/'))
+                ? data.drop_progress.replace('/', ' / ') + ' min'
+                : '--';
+            window.setAdvancedDropFields({
+                source: data.drop_source,
+                dropId: data.drop_id,
+                rawProgress,
+                lastUpdateIso: data.drop_last_update,
+            });
+        } else {
+            window.setAdvancedDropFields({});
+        }
+    }
 }
 
 const _escapeHtml = (v) => (
@@ -1622,10 +1641,32 @@ function claimDrop(dropId) {
 }
 
 // Update diagnostic UI with data
-function updateDiagnosticUI(data) {
+function updateDiagnosticUI(data, rttMs) {
     // Update version
     const appVersion = document.getElementById('app-version');
     if (appVersion) appVersion.textContent = data.system_info.version || 'Unknown';
+
+    const buildInfo = document.getElementById('build-info');
+    if (buildInfo) {
+        buildInfo.textContent = data.system_info.python_short
+            ? `Python ${data.system_info.python_short}`
+            : '--';
+    }
+
+    const platformInfo = document.getElementById('platform-info');
+    if (platformInfo) {
+        platformInfo.textContent = data.system_info.platform || '--';
+    }
+
+    const pingEl = document.getElementById('connection-ping');
+    if (pingEl) {
+        pingEl.textContent = typeof rttMs === 'number' ? `${rttMs} ms` : '--';
+    }
+
+    const lastErrorEl = document.getElementById('last-error');
+    if (lastErrorEl) {
+        lastErrorEl.textContent = data.system_info.last_error || 'None';
+    }
     
     // Update connection status
     const connectionDetail = document.getElementById('connection-detail');

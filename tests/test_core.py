@@ -247,6 +247,64 @@ class TestWebApp(unittest.TestCase):
         locked = self.client.post("/api/auth/login", json={"username": "admin", "password": "bad"})
         self.assertEqual(locked.status_code, 429)
 
+    def test_active_drop_and_diagnostic_real_fields(self) -> None:
+        from datetime import datetime, timezone
+
+        login_res = self.client.post("/api/auth/login", json={"username": "admin", "password": "pw"})
+        token = login_res.get_json()["token"]
+        headers = {"Authorization": f"Bearer {token}"}
+
+        ts = datetime(2026, 12, 21, 7, 18, 43, tzinfo=timezone.utc)
+        drop = types.SimpleNamespace(
+            id="drop-real-123",
+            name="PoT Veteran Helm",
+            campaign=types.SimpleNamespace(name="Release", game=types.SimpleNamespace(name="Darktide")),
+            current_minutes=146,
+            required_minutes=180,
+            remaining_minutes=34,
+            progress_percentage=81,
+            benefits=[],
+        )
+
+        class _WatchingVal:
+            def get_with_default(self, default=None):
+                return types.SimpleNamespace(name="Streamer", online=True, game=types.SimpleNamespace(name="Darktide"))
+
+        prev_tdm = self.webapp.tdm_instance
+        self.webapp.tdm_instance = types.SimpleNamespace(
+            _auth_state=types.SimpleNamespace(user_id=42),
+            _session=object(),
+            _last_progress_source="WebSocket",
+            _last_progress_at=ts,
+            watching_channel=_WatchingVal(),
+            inventory=[],
+            channels={},
+            websocket=types.SimpleNamespace(websockets=[]),
+            get_active_drop=lambda ch: drop,
+        )
+        try:
+            self.webapp.LOG_PATH.write_text(
+                "2026-12-21 07:10:00 [ERROR] TwitchDrops: Sample boom\n",
+                encoding="utf-8",
+            )
+            ad_res = self.client.get("/api/active_drop", headers=headers)
+            self.assertEqual(ad_res.status_code, 200)
+            ad = ad_res.get_json()
+            self.assertEqual(ad["source"], "WebSocket")
+            self.assertEqual(ad["drop_id"], "drop-real-123")
+            self.assertEqual(ad["current_minutes"], 146)
+            self.assertEqual(ad["required_minutes"], 180)
+            self.assertEqual(ad["last_update"], ts.isoformat())
+
+            diag_res = self.client.get("/api/diagnostic", headers=headers)
+            self.assertEqual(diag_res.status_code, 200)
+            sys_info = diag_res.get_json()["system_info"]
+            self.assertTrue(sys_info["platform"])
+            self.assertTrue(sys_info["python_short"])
+            self.assertIn("Sample boom", sys_info["last_error"])
+        finally:
+            self.webapp.tdm_instance = prev_tdm
+
 
 if __name__ == "__main__":
     unittest.main()
