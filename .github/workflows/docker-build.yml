@@ -45,6 +45,16 @@ jobs:
             -t "${{ steps.meta.outputs.sha_tag }}" \
             .
 
+      - name: Run unit tests in image
+        shell: bash
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "${PWD}/tests:/app/tests:ro" \
+            --entrypoint python \
+            "${{ steps.meta.outputs.latest_tag }}" \
+            -m unittest discover -s tests -v
+
       - name: Smoke-test container startup
         shell: bash
         run: |

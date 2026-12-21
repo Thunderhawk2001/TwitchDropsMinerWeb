@@ -19,11 +19,7 @@ import traceback
 import threading
 from pathlib import Path
 
-# Apply headless GUI patches first - this is critical
-from headless_gui import apply_headless_patches
-apply_headless_patches()
-
-# Now we can safely import our application modules
+# Import application modules
 from web.app import run_web_server, initialize
 from translate import _
 from twitch import Twitch

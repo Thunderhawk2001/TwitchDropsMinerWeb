@@ -19,7 +19,7 @@ parent_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
 sys.path.append(parent_dir)
 
 # Import from main project
-from constants import State, ClientType
+from constants import State, ClientType, LOG_PATH
 from utils import Game, create_nonce, CHARS_HEX_LOWER
 from version import __version__
 
@@ -64,15 +64,6 @@ def initialize(loop, twitch_instance):
     global tdm_instance, main_event_loop
     tdm_instance = twitch_instance
     main_event_loop = loop
-
-
-def _get_gui():
-    """Get the GUI instance from the twitch client.
-    In headless/web mode this is a DummyGUI that captures real data.
-    Returns None if the miner isn't initialized yet."""
-    if tdm_instance is not None and hasattr(tdm_instance, 'gui'):
-        return tdm_instance.gui
-    return None
 
 
 def _change_miner_state(twitch, state):
@@ -266,19 +257,16 @@ def auth_logout(username=None):
 @app.route('/api/status')
 @auth_required
 def status(username=None):
-    """Return the current mining status, reading from GUI stubs when possible."""
+    """Return the current mining status."""
     if tdm_instance is None:
         return jsonify({'error': 'Miner not initialized'}), 503
 
     try:
         twitch = tdm_instance
-        gui = _get_gui()
 
         # State
         state_name = str(twitch._state.name) if hasattr(twitch, '_state') else 'UNKNOWN'
-
-        # Status message from GUI stub
-        status_message = gui.status.message if gui else ''
+        status_message = ''
 
         # Twitch username (not the web auth username)
         twitch_username = None
@@ -287,48 +275,26 @@ def status(username=None):
             if user_id != 0:
                 twitch_username = getattr(twitch._auth_state, 'login', None) or str(user_id)
 
-        # Channel info — prefer GUI stub data, fall back to twitch internals
+        watching_channel = twitch.watching_channel.get_with_default(None)
         current_channel = None
         current_game = None
         current_channel_status = 'NONE'
+        if watching_channel:
+            current_channel = watching_channel.name
+            current_channel_status = 'ONLINE' if watching_channel.online else 'OFFLINE'
+            if watching_channel.game:
+                current_game = watching_channel.game.name
 
-        if gui and hasattr(gui, 'channels') and hasattr(gui.channels, 'watching'):
-            watching = gui.channels.watching
-            if watching is not None:
-                current_channel = watching.name
-                current_channel_status = 'ONLINE' if watching.online else 'OFFLINE'
-                if watching.game:
-                    current_game = watching.game.name
-        else:
-            watching_channel = twitch.watching_channel.get_with_default(None)
-            if watching_channel:
-                current_channel = watching_channel.name
-                current_channel_status = 'ONLINE' if watching_channel.online else 'OFFLINE'
-                if watching_channel.game:
-                    current_game = watching_channel.game.name
-
-        # Active drop — prefer GUI stub progress data
         current_drop = None
         drop_progress = None
         time_remaining = None
-
-        if gui and hasattr(gui, 'progress'):
-            drop = gui.progress.current_drop
-            if drop is not None:
-                current_drop = drop.name
-                drop_progress = f"{drop.current_minutes}/{drop.required_minutes}"
-                time_remaining = f"{drop.remaining_minutes} minutes"
-
-        # Fall back to get_active_drop, then recent WebSocket drop update
-        if current_drop is None:
-            watching_channel = twitch.watching_channel.get_with_default(None)
-            active_drop = twitch.get_active_drop(watching_channel)
-            if active_drop is None and watching_channel is not None:
-                active_drop = _get_recent_ws_drop(twitch)
-            if active_drop:
-                current_drop = active_drop.name
-                drop_progress = f"{active_drop.current_minutes}/{active_drop.required_minutes}"
-                time_remaining = f"{active_drop.remaining_minutes} minutes"
+        active_drop = twitch.get_active_drop(watching_channel)
+        if active_drop is None and watching_channel is not None:
+            active_drop = _get_recent_ws_drop(twitch)
+        if active_drop:
+            current_drop = active_drop.name
+            drop_progress = f"{active_drop.current_minutes}/{active_drop.required_minutes}"
+            time_remaining = f"{active_drop.remaining_minutes} minutes"
 
         # Count pending drops
         inventory_pending = 0
@@ -337,8 +303,7 @@ def status(username=None):
                 if drop.can_claim:
                     inventory_pending += 1
 
-        # Tray icon state
-        icon_state = gui.tray.icon_state if gui else 'idle'
+        icon_state = 'active' if watching_channel is not None else 'idle'
 
         current_status = {
             'state': state_name,
@@ -478,31 +443,20 @@ def campaigns(username=None):
 @app.route('/api/channels')
 @auth_required
 def channels(username=None):
-    """Return the available channels, preferring GUI stub data."""
+    """Return the available channels."""
     if tdm_instance is None:
         return jsonify({'error': 'Miner not initialized'}), 503
 
     try:
         twitch = tdm_instance
-        gui = _get_gui()
         channels_data = []
 
-        # Determine currently watching channel from GUI stub
+        w = twitch.watching_channel.get_with_default(None)
         watching_id = None
-        if gui and hasattr(gui, 'channels') and hasattr(gui.channels, 'watching'):
-            w = gui.channels.watching
-            if w is not None:
-                watching_id = w.iid
-        else:
-            w = twitch.watching_channel.get_with_default(None)
-            if w is not None:
-                watching_id = w.iid if hasattr(w, 'iid') else getattr(w, 'id', None)
+        if w is not None:
+            watching_id = w.iid if hasattr(w, 'iid') else getattr(w, 'id', None)
 
-        # Get channel objects — prefer GUI stub list (it mirrors what twitch.py sends)
-        if gui and hasattr(gui, 'channels') and hasattr(gui.channels, 'all_channels'):
-            channel_list = gui.channels.all_channels
-        else:
-            channel_list = _snapshot_channels(twitch)
+        channel_list = _snapshot_channels(twitch)
 
         for channel in channel_list:
             channel_data = {
@@ -712,7 +666,8 @@ def twitch_login(username=None):
                 data={
                     "client_id": client_info.CLIENT_ID,
                     "scopes": ""
-                }
+                },
+                timeout=10,
             )
             
             if response.status_code != 200:
@@ -876,7 +831,8 @@ def twitch_check_auth(username=None):
                 "client_id": oauth_session['client_id'],
                 "device_code": oauth_session['device_code'],
                 "grant_type": "urn:ietf:params:oauth:grant-type:device_code"
-            }
+            },
+            timeout=10,
         )
         
         if response.status_code == 200:
@@ -925,7 +881,8 @@ def twitch_check_auth(username=None):
                     validation_session = requests.Session()
                     validation_response = validation_session.get(
                         "https://id.twitch.tv/oauth2/validate",
-                        headers=validation_headers
+                        headers=validation_headers,
+                        timeout=10,
                     )
 
                     if validation_response.status_code == 200:
@@ -1495,25 +1452,14 @@ def diagnostic(username=None):
             'build_date': datetime.now(timezone.utc).strftime("%Y-%m-%d"),
             'is_release': os.environ.get("RELEASE_BUILD") == "true"
         }
-          # Miner state
-        gui = _get_gui()
+        # Miner state
         miner_state = {
             'session_active': hasattr(twitch, '_session') and twitch._session is not None,
             'websocket_connected': False,
             'auth_valid': hasattr(twitch, '_auth_state') and hasattr(twitch._auth_state, 'user_id') and twitch._auth_state.user_id is not None,
         }
 
-        # Prefer GUI stub websocket status
-        if gui and hasattr(gui, 'websockets') and hasattr(gui.websockets, 'statuses'):
-            ws_statuses = gui.websockets.statuses
-            miner_state['websocket_connected'] = any(
-                s.get('status') not in (None, 'Disconnected') for s in ws_statuses.values()
-            )
-            miner_state['websocket_details'] = [
-                {'index': idx, 'status': s.get('status', 'Unknown'), 'topics': s.get('topics', 0)}
-                for idx, s in ws_statuses.items()
-            ]
-        elif hasattr(twitch, 'websocket') and hasattr(twitch.websocket, 'websockets'):
+        if hasattr(twitch, 'websocket') and hasattr(twitch.websocket, 'websockets'):
             for ws in twitch.websocket.websockets:
                 if ws.connected:
                     miner_state['websocket_connected'] = True
@@ -1641,31 +1587,19 @@ def twitch_cancel_auth(username=None):
 @app.route('/api/active_drop')
 @auth_required
 def active_drop(username=None):
-    """Return the currently active drop, preferring GUI stub progress data."""
+    """Return the currently active drop."""
     if tdm_instance is None:
         return jsonify({'error': 'Miner not initialized'}), 503
 
     try:
         twitch = tdm_instance
-        gui = _get_gui()
-
-        drop = None
         source = 'gql'
-
-        # Prefer the GUI stub's tracked drop (set by progress.display())
-        if gui and hasattr(gui, 'progress'):
-            drop = gui.progress.current_drop
+        watching_channel = twitch.watching_channel.get_with_default(None)
+        drop = twitch.get_active_drop(watching_channel)
+        if drop is None and watching_channel is not None:
+            drop = _get_recent_ws_drop(twitch)
             if drop is not None:
-                source = 'gui'
-
-        # Fall back to get_active_drop, then recent WebSocket drop update
-        if drop is None:
-            watching_channel = twitch.watching_channel.get_with_default(None)
-            drop = twitch.get_active_drop(watching_channel)
-            if drop is None and watching_channel is not None:
-                drop = _get_recent_ws_drop(twitch)
-                if drop is not None:
-                    source = 'websocket'
+                source = 'websocket'
 
         if drop is None:
             return jsonify({'active_drop': None})
@@ -1730,28 +1664,34 @@ def auth_validate():
 @app.route('/api/log')
 @auth_required
 def get_log(username=None):
-    """Return recent log messages captured by the headless GUI."""
-    gui = _get_gui()
-    if gui is None or not hasattr(gui, 'get_log'):
+    """Return recent miner log entries from LOG_PATH."""
+    count = max(1, min(request.args.get('count', 100, type=int) or 100, 500))
+    if not LOG_PATH.exists():
         return jsonify([])
-
-    count = min(request.args.get('count', 100, type=int), 500)
-    messages = gui.get_log(last_n=count)
-    return jsonify([{'timestamp': ts, 'message': msg} for ts, msg in messages])
+    try:
+        with LOG_PATH.open('r', encoding='utf-8', errors='replace') as f:
+            lines = [
+                ln.rstrip('\r\n')
+                for ln in f
+                if ' [INFO] werkzeug: ' not in ln and ln.strip()
+            ]
+        entries = []
+        for ln in lines[-count:]:
+            has_ts = len(ln) >= 19 and ln[4:5] == '-' and ln[13:14] == ':'
+            entries.append({
+                'timestamp': ln[:19] if has_ts else '',
+                'message': ln[20:] if has_ts else ln,
+            })
+        return jsonify(entries)
+    except OSError:
+        return jsonify([])
 
 
 @app.route('/api/notifications')
 @auth_required
 def get_notifications(username=None):
-    """Return tray notifications captured by the headless GUI."""
-    gui = _get_gui()
-    if gui is None or not hasattr(gui, 'tray') or not hasattr(gui.tray, 'notifications'):
-        return jsonify([])
-
-    return jsonify([
-        {'timestamp': ts, 'title': title, 'message': msg}
-        for ts, title, msg in gui.tray.notifications
-    ])
+    """Return tray notifications (unused in headless Docker mode)."""
+    return jsonify([])
 
 
 def run_web_server(host, port, debug, tdm):

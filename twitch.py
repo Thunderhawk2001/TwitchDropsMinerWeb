@@ -140,8 +140,6 @@ if WEB_MODE:
         def print(self, message):
             """Dummy method for printing"""
             pass
-else:
-    from gui import GUIManager
 from exceptions import (
     ExitRequest,
     GQLException,
@@ -512,6 +510,7 @@ class Twitch:
 
         # GUI
         if self.gui_enabled:
+            from gui import GUIManager
             self.gui = GUIManager(self)
         else:
             self.gui = None
