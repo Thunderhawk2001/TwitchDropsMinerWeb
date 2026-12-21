@@ -28,13 +28,11 @@ if [ ! -f /data/settings.json ]; then
     echo "Creating default settings.json in /data directory"
     cat > /data/settings.json << 'EOL'
 {
-    "autostart_tray": false,
     "connection_quality": 1,
     "exclude": {
         "__type": "set",
         "data": []
     },
-    "gui_enabled": false,
     "language": "",
     "priority": [],
     "priority_mode": {
@@ -44,8 +42,7 @@ if [ ! -f /data/settings.json ]; then
     "proxy": {
         "__type": "URL",
         "data": ""
-    },
-    "tray_notifications": true
+    }
 }
 EOL
 fi

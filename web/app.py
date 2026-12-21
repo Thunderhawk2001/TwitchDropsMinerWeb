@@ -918,9 +918,7 @@ def settings(username=None):
             'language': twitch.settings.language if hasattr(twitch, 'settings') else '',
             'exclude': list(twitch.settings.exclude) if hasattr(twitch, 'settings') else [],
             'priority': twitch.settings.priority if hasattr(twitch, 'settings') else [],
-            'autostart_tray': twitch.settings.autostart_tray if hasattr(twitch, 'settings') else False,
             'connection_quality': twitch.settings.connection_quality if hasattr(twitch, 'settings') else 1,
-            'tray_notifications': twitch.settings.tray_notifications if hasattr(twitch, 'settings') else True,
             'enable_badges_emotes': twitch.settings.enable_badges_emotes if hasattr(twitch, 'settings') else False,
             'mine_unlinked_priority': twitch.settings.mine_unlinked_priority if hasattr(twitch, 'settings') else False,
             'priority_mode': twitch.settings.priority_mode.name if hasattr(twitch, 'settings') else 'PRIORITY_ONLY',
@@ -962,12 +960,6 @@ def update_settings(username=None):
             
         if 'language' in data:
             twitch.settings.language = data['language']
-            
-        if 'autostart_tray' in data:
-            twitch.settings.autostart_tray = bool(data['autostart_tray'])
-            
-        if 'tray_notifications' in data:
-            twitch.settings.tray_notifications = bool(data['tray_notifications'])
 
         if 'enable_badges_emotes' in data:
             twitch.settings.enable_badges_emotes = bool(data['enable_badges_emotes'])
@@ -1319,13 +1311,6 @@ def get_log(username=None):
         return jsonify(entries)
     except OSError:
         return jsonify([])
-
-
-@app.route('/api/notifications')
-@auth_required
-def get_notifications(username=None):
-    """Return tray notifications (unused in headless Docker mode)."""
-    return jsonify([])
 
 
 def run_web_server(host, port, debug, tdm):

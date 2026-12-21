@@ -9,7 +9,6 @@ from typing import Any, Literal, TYPE_CHECKING
 
 import aiohttp
 
-from translate import _
 from exceptions import MinerException, WebsocketClosed
 from constants import PING_INTERVAL, PING_TIMEOUT, MAX_WEBSOCKETS, WS_TOPICS_LIMIT
 from utils import (
@@ -27,7 +26,6 @@ if TYPE_CHECKING:
     from collections import abc
 
     from twitch import Twitch
-    from gui import WebsocketStatus
     from constants import JsonType, WebsocketTopic
 
 
@@ -40,8 +38,6 @@ class Websocket:
     def __init__(self, pool: WebsocketPool, index: int):
         self._pool: WebsocketPool = pool
         self._twitch: Twitch = pool._twitch
-        if self._twitch.gui_enabled:
-            self._ws_gui: WebsocketStatus = self._twitch.gui.websockets
         self._state_lock = asyncio.Lock()
         # websocket index
         self._idx: int = index
@@ -60,8 +56,6 @@ class Websocket:
         # topics stuff
         self.topics: dict[str, WebsocketTopic] = {}
         self._submitted: set[WebsocketTopic] = set()
-        # notify GUI
-        self.set_status(_("gui", "websocket", "disconnected"))
 
     @property
     def connected(self) -> bool:
@@ -69,12 +63,6 @@ class Websocket:
 
     def wait_until_connected(self):
         return self._ws.wait()
-
-    def set_status(self, status: str | None = None, refresh_topics: bool = False):
-        if self._twitch.gui_enabled:
-            self._twitch.gui.websockets.update(
-                self._idx, status=status, topics=(len(self.topics) if refresh_topics else None)
-            )
 
     def request_reconnect(self):
         # reset our ping interval, so we send a PING after reconnect right away
@@ -97,7 +85,6 @@ class Websocket:
             self._closed.set()
             ws = self._ws.get_with_default(None)
             if ws is not None:
-                self.set_status(_("gui", "websocket", "disconnecting"))
                 await ws.close()
             if self._handle_task is not None:
                 with suppress(asyncio.TimeoutError, asyncio.CancelledError):
@@ -106,8 +93,6 @@ class Websocket:
             if remove:
                 self.topics.clear()
                 self._topics_changed.set()
-                if self._twitch.gui_enabled:
-                    self._twitch.gui.websockets.remove(self._idx)
 
     def stop_nowait(self, *, remove: bool = False):
         # weird syntax but that's what we get for using a decorator for this
@@ -147,9 +132,7 @@ class Websocket:
     @task_wrapper(critical=True)
     async def _handle(self):
         # ensure we're logged in before connecting
-        self.set_status(_("gui", "websocket", "initializing"))
         await self._twitch.wait_until_login()
-        self.set_status(_("gui", "websocket", "connecting"))
         ws_logger.info(f"Websocket[{self._idx}] connecting...")
         self._closed.clear()
         # Connect/Reconnect loop
@@ -158,9 +141,6 @@ class Websocket:
         ):
             self._ws.set(websocket)
             self._reconnect_requested.clear()
-            # NOTE: _topics_changed doesn't start set,
-            # because there's no initial topics we can sub to right away
-            self.set_status(_("gui", "websocket", "connected"))
             ws_logger.info(f"Websocket[{self._idx}] connected.")
             try:
                 try:
@@ -183,11 +163,9 @@ class Websocket:
                 elif self._closed.is_set():
                     # we closed it - exit
                     ws_logger.info(f"Websocket[{self._idx}] stopped.")
-                    self.set_status(_("gui", "websocket", "disconnected"))
                     return
             except Exception:
                 ws_logger.exception(f"Exception in Websocket[{self._idx}]")
-            self.set_status(_("gui", "websocket", "reconnecting"))
             ws_logger.warning(f"Websocket[{self._idx}] reconnecting...")
 
     async def _handle_ping(self):
@@ -206,7 +184,6 @@ class Websocket:
             # nothing to do
             return
         self._topics_changed.clear()
-        self.set_status(refresh_topics=True)
         auth_state = await self._twitch.get_auth()
         current: set[WebsocketTopic] = set(self.topics.values())
         # handle removed topics

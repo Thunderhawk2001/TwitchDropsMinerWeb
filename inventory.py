@@ -104,9 +104,6 @@ class BaseDrop:
         campaign = self.campaign
         return all(campaign.timed_drops[pid].is_claimed for pid in self.precondition_drops)
 
-    def _on_state_changed(self) -> None:
-        raise NotImplementedError
-
     def _base_earn_conditions(self) -> bool:
         # define when a drop can be earned or not
         return (
@@ -178,8 +175,6 @@ class BaseDrop:
             self._twitch.print(
                 _("status", "claimed_drop").format(drop=claim_text.replace('\n', ' '))
             )
-            if self._twitch.gui_enabled:
-                self._twitch.gui.tray.notify(claim_text, _("gui", "tray", "notification_title"))
         else:
             logger.error(f"Drop claim has potentially failed! Drop ID: {self.id}")
         return result
@@ -221,9 +216,6 @@ class TimedDrop(BaseDrop):
         self, campaign: DropsCampaign, data: JsonType, claimed_benefits: dict[str, datetime]
     ):
         super().__init__(campaign, data, claimed_benefits)
-        if self._twitch.gui_enabled:
-            self._manager: GUIManager = self._twitch.gui
-            self._gui_inv: InventoryOverview = self._manager.inv
         self.real_current_minutes: int = (
             "self" in data and data["self"]["currentMinutesWatched"] or 0
         )
@@ -309,21 +301,9 @@ class TimedDrop(BaseDrop):
             and self.extra_current_minutes < MAX_EXTRA_MINUTES
         )
 
-    def _on_claim(self) -> None:
-        result = super()._on_claim()
-        if self._twitch.gui_enabled:
-            self._gui_inv.update_drop(self)
-        return result
-
     def _on_minutes_changed(self) -> None:
         invalidate_cache(self, "progress", "remaining_minutes")
         self.campaign._on_minutes_changed()
-        if self._twitch.gui_enabled:
-            self._gui_inv.update_drop(self)
-
-    def _on_state_changed(self) -> None:
-        if self._twitch.gui_enabled:
-            self._gui_inv.update_drop(self)
 
     def _update_real_minutes(self, delta: int) -> None:
         if self.real_current_minutes + delta < 0:
@@ -333,12 +313,10 @@ class TimedDrop(BaseDrop):
         else:
             self.real_current_minutes = self.required_minutes
         self.extra_current_minutes = 0
-        self._on_state_changed()
 
     def _bump_minutes(self, channel: Channel | None) -> bool:
         if self.can_earn(channel):
             self.extra_current_minutes += 1
-            self._on_state_changed()
             if self.extra_current_minutes >= MAX_EXTRA_MINUTES:
                 return True
         return False
@@ -348,12 +326,9 @@ class TimedDrop(BaseDrop):
         if result:
             self.real_current_minutes = self.required_minutes
             self.extra_current_minutes = 0
-        self._on_state_changed()
         return result
 
     def display(self, *, countdown: bool = True, subone: bool = False):
-        if self._twitch.gui_enabled:
-            self._manager.display_drop(self, countdown=countdown, subone=subone)
         print(
             f"{self.campaign.game.name} - {self.name}: "
             f"{self.current_minutes}/{self.required_minutes} minutes"

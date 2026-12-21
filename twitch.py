@@ -6,7 +6,6 @@ import logging
 from time import time
 from copy import deepcopy
 from itertools import chain
-from functools import partial
 from collections import abc, deque, OrderedDict
 from datetime import datetime, timedelta, timezone
 from contextlib import suppress, asynccontextmanager
@@ -55,7 +54,6 @@ from constants import (
 
 if TYPE_CHECKING:
     from utils import Game
-    from gui import LoginForm
     from channel import Stream
     from settings import Settings
     from inventory import TimedDrop
@@ -97,8 +95,6 @@ class _AuthState:
     def invalidate(self, *, delete_cookies: bool = False) -> None:
         self._delattrs("access_token", "user_id", "login")
         self._logged_in.clear()
-        if self._twitch.gui_enabled:
-            self._twitch.gui.help._invalidate_button.config(state="disabled")
         if delete_cookies:
             session = self._twitch._session
             if session is not None:
@@ -116,126 +112,15 @@ class _AuthState:
             "client_version",
         )
         self._logged_in.clear()
-        if self._twitch.gui_enabled:
-            self._twitch.gui.help._invalidate_button.config(state="disabled")
 
-    async def _oauth_login(self) -> str:
-        if not self._twitch.gui_enabled:
-            logger.info("Waiting for Twitch authentication via Web UI...")
-            self._twitch._waiting_for_login = True
-            try:
-                await self._twitch.wait_until_login()
-            finally:
-                self._twitch._waiting_for_login = False
-            raise ReloadRequest()
-        login_form: LoginForm = self._twitch.gui.login
-        client_info: ClientInfo = self._twitch._client_type
-        headers = {
-            "Accept": "application/json",
-            "Accept-Encoding": "gzip",
-            "Accept-Language": "en-US",
-            "Cache-Control": "no-cache",
-            "Client-Id": client_info.CLIENT_ID,
-            "Host": "id.twitch.tv",
-            "Origin": str(client_info.CLIENT_URL),
-            "Pragma": "no-cache",
-            "Referer": str(client_info.CLIENT_URL),
-            "User-Agent": client_info.USER_AGENT,
-            "X-Device-Id": self.device_id,
-        }
-        payload = {
-            "client_id": client_info.CLIENT_ID,
-            "scopes": "",  # no scopes needed
-        }
-        while True:
-            try:
-                now = datetime.now(timezone.utc)
-                async with self._twitch.request(
-                        "POST", "https://id.twitch.tv/oauth2/device", headers=headers, data=payload
-                ) as response:
-                    # {
-                    #     "device_code": "40 chars [A-Za-z0-9]",
-                    #     "expires_in": 1800,
-                    #     "interval": 5,
-                    #     "user_code": "8 chars [A-Z]",
-                    #     "verification_uri": "https://www.twitch.tv/activate?device-code=ABCDEFGH"
-                    # }
-                    response_json: JsonType = await response.json()
-                    device_code: str = response_json["device_code"]
-                    user_code: str = response_json["user_code"]
-                    interval: int = response_json["interval"]
-                    verification_uri: URL = URL(response_json["verification_uri"])
-                    expires_at = now + timedelta(seconds=response_json["expires_in"])
-
-                # Print the code to the user, open them the activate page so they can type it in
-                if self._twitch.gui_enabled:
-                    await login_form.ask_enter_code(verification_uri, user_code)
-                else:
-                    await self._twitch.wait_until_login()
-                    raise ReloadRequest()
-                payload = {
-                    "client_id": self._twitch._client_type.CLIENT_ID,
-                    "device_code": device_code,
-                    "grant_type": "urn:ietf:params:oauth:grant-type:device_code",
-                }
-                while True:
-                    # sleep first, not like the user is gonna enter the code *that* fast
-                    await asyncio.sleep(interval)
-                    async with self._twitch.request(
-                            "POST",
-                            "https://id.twitch.tv/oauth2/token",
-                            headers=headers,
-                            data=payload,
-                            invalidate_after=expires_at,
-                    ) as response:
-                        # 200 means success, 400 means the user haven't entered the code yet
-                        if response.status != 200:
-                            continue
-                        response_json = await response.json()
-                        # {
-                        #     "access_token": "40 chars [A-Za-z0-9]",
-                        #     "refresh_token": "40 chars [A-Za-z0-9]",
-                        #     "scope": [...],
-                        #     "token_type": "bearer"
-                        # }
-                        self.access_token = cast(str, response_json["access_token"])
-                        return self.access_token
-            except RequestInvalid:
-                # the device_code has expired, request a new code
-                continue
-
-    # This fucntion is not used, but it is here for future reference
-    async def _login(self) -> str:
-        logger.info("Login flow started")
-        client_info: ClientInfo = self._twitch._client_type
-
-        token_kind: str = ''
-        use_chrome: bool = False
-        payload: JsonType = {
-            # Set empty username and password for now
-            "username": "",
-            "password": "",
-            # client ID to-be associated with the access token
-            "client_id": client_info.CLIENT_ID,
-            "undelete_user": False,  # purpose unknown
-            "remember_me": True,  # persist the session via the cookie
-        }
-
-        # use fancy headers to mimic the twitch android app
-        headers = {
-            "Accept": "application/vnd.twitchtv.v3+json",
-            "Accept-Encoding": "gzip",
-            "Accept-Language": "en-US",
-            "Client-Id": client_info.CLIENT_ID,
-            "Content-Type": "application/json; charset=UTF-8",
-            "Host": "passport.twitch.tv",
-            "User-Agent": client_info.USER_AGENT,
-            "X-Device-Id": self.device_id,
-        }
-
-        # Fall back to OAuth login instead of handling all the GUI-dependent cases
-        logger.info("Skipping password login, using OAuth device code flow")
-        return await self._oauth_login()
+    async def _oauth_login(self) -> NoReturn:
+        logger.info("Waiting for Twitch authentication via Web UI...")
+        self._twitch._waiting_for_login = True
+        try:
+            await self._twitch.wait_until_login()
+        finally:
+            self._twitch._waiting_for_login = False
+        raise ReloadRequest()
 
     def headers(self, *, user_agent: str = '', gql: bool = False) -> JsonType:
         client_info: ClientInfo = self._twitch._client_type
@@ -292,9 +177,6 @@ class _AuthState:
             self.device_id = cookie["unique_id"].value
         if not self._hasattrs("access_token", "user_id"):
             # looks like we're missing something
-            if self._twitch.gui_enabled:
-                login_form: LoginForm = self._twitch.gui.login
-                login_form.update(_("gui", "login", "logging_in"), None)
             logger.info("Checking login")
             for client_mismatch_attempt in range(2):
                 for invalid_token_attempt in range(2):
@@ -344,13 +226,9 @@ class _AuthState:
             self.login: str | None = validate_response.get("login")
             cookie["persistent"] = str(self.user_id)
             logger.info(f"Login successful, user ID: {self.user_id}")
-            if self._twitch.gui_enabled:
-                login_form.update(_("gui", "login", "logged_in"), self.user_id)
             # update our cookie and save it
             jar.update_cookies(cookie, client_info.CLIENT_URL)
             jar.save(COOKIES_PATH)
-        if self._twitch.gui_enabled:
-            self._twitch.gui.help._invalidate_button.config(state="normal")
         self._logged_in.set()
 
 
@@ -373,14 +251,6 @@ class Twitch:
         self._session: aiohttp.ClientSession | None = None
         self._auth_state: _AuthState = _AuthState(self)
         self._waiting_for_login: bool = False
-        self.gui_enabled = self.settings.gui_enabled
-
-        # GUI
-        if self.gui_enabled:
-            from gui import GUIManager
-            self.gui = GUIManager(self)
-        else:
-            self.gui = None
         # Storing and watching channels
         self.channels: OrderedDict[int, Channel] = OrderedDict()
         self.watching_channel: AwaitableValue[Channel] = AwaitableValue()
@@ -490,8 +360,6 @@ class Twitch:
         self.inventory.clear()
         self._campaigns.clear()
         self._drops.clear()
-        if hasattr(self, "gui") and self.gui is not None and hasattr(self.gui, "inv"):
-            self.gui.inv.clear()
         if not self._waiting_for_login:
             self.change_state(State.RELOAD)
 
@@ -501,39 +369,22 @@ class Twitch:
             self._state = state
         self._state_change.set()
 
-    def state_change(self, state: State) -> abc.Callable[[], None]:
-        # this is identical to change_state, but defers the call
-        # perfect for GUI usage
-        return partial(self.change_state, state)
-
     def close(self):
         """
-        Called when the application is requested to close by the user,
-        usually by the console or application window being closed.
+        Called when the application is requested to close by the user.
         """
         self.change_state(State.EXIT)
 
-    def prevent_close(self):
-        """
-        Called when the application window has to be prevented from closing, even after the user
-        closes it with X. Usually used solely to display tracebacks from the closing sequence.
-        """
-        if self.gui_enabled:
-            self.gui.prevent_close()
-
     def print(self, message: str):
         """
-        Can be used to print messages within the GUI.
+        Log miner status messages.
         """
-        if self.gui_enabled:
-            self.gui.print(message)
+        logger.info(message)
 
     def save(self, *, force: bool = False) -> None:
         """
         Saves the application state.
         """
-        if self.gui_enabled:
-            self.gui.save(force=force)
         self.settings.save(force=force)
 
     def get_priority(self, channel: Channel) -> int:
@@ -596,9 +447,6 @@ class Twitch:
         • Selecting a stream to watch, and watching it
         • Changing the stream that's being watched if necessary
         """
-        if self.gui_enabled:
-            self.gui.start()
-
         self.change_state(State.IDLE)
 
         auth_state = await self.get_auth()
@@ -636,18 +484,11 @@ class Twitch:
                 raise ReloadRequest()
             if self._state is State.IDLE:
                 if self.settings.dump:
-                    if self.gui_enabled:
-                        self.gui.close()
                     continue
-                if self.gui_enabled:
-                    self.gui.tray.change_icon("idle")
-                    self.gui.status.update(_("gui", "status", "idle"))
                 self.stop_watching()
                 # clear the flag and wait until it's set again
                 self._state_change.clear()
             elif self._state is State.INVENTORY_FETCH:
-                if self.gui_enabled:
-                    self.gui.tray.change_icon("maint")
                 # ensure the websocket is running
                 await self.websocket.start()
 
@@ -666,8 +507,6 @@ class Twitch:
                     self.change_state(State.IDLE)
                     continue
 
-                if self.gui_enabled:
-                    self.gui.set_games(set(campaign.game for campaign in self.inventory))
                 # Save state on every inventory fetch
                 self.save()
                 self.change_state(State.GAMES_UPDATE)
@@ -719,8 +558,6 @@ class Twitch:
                 self.restart_watching()
                 self.change_state(State.CHANNELS_CLEANUP)
             elif self._state is State.CHANNELS_CLEANUP:
-                if self.gui_enabled:
-                    self.gui.status.update(_("gui", "status", "cleanup"))
                 if not self.wanted_games or full_cleanup:
                     # no games selected or we're doing full cleanup: remove everything
                     to_remove_channels: list[Channel] = list(channels.values())
@@ -760,13 +597,9 @@ class Twitch:
                     self.print(_("status", "no_campaign"))
                     self.change_state(State.IDLE)
             elif self._state is State.CHANNELS_FETCH:
-                if self.gui_enabled:
-                    self.gui.status.update(_("gui", "status", "gathering"))
-                # start with all current channels, clear the memory and GUI
+                # start with all current channels and clear memory
                 new_channels: set[Channel] = set(channels.values())
                 channels.clear()
-                if self.gui_enabled:
-                    self.gui.channels.clear()
                 # gather and add ACL channels from campaigns
                 # NOTE: we consider only campaigns that can be progressed
                 # NOTE: we use another set so that we can set them online separately
@@ -821,7 +654,6 @@ class Twitch:
                 # set our new channel list
                 for channel in ordered_channels:
                     channels[channel.id] = channel
-                    channel.display(add=True)
                 # subscribe to these channel's state updates
                 to_add_topics: list[WebsocketTopic] = []
                 for channel_id in channels:
@@ -869,31 +701,15 @@ class Twitch:
                 )
             elif self._state is State.CHANNEL_SWITCH:
                 if self.settings.dump:
-                    if self.gui_enabled:
-                        self.gui.close()
                     continue
-                if self.gui_enabled:
-                    self.gui.status.update(_("gui", "status", "switching"))
-                # Change into the selected channel, stay in the watching channel,
-                # or select a new channel that meets the required conditions
+                # Stay in the watching channel or select a new channel that meets the conditions
                 new_watching = None
-                ## changed by me to None
-                if self.gui_enabled:
-                    selected_channel = self.gui.channels.get_selection()
-                else:
-                    selected_channel = None
-                if selected_channel is not None and self.can_watch(selected_channel):
-                    # selected channel is checked first, and set as long as we can watch it
-                    new_watching = selected_channel
-                else:
-                    # other channels additionally need to have a good reason
-                    # for a switch (including the watching one)
-                    # NOTE: we need to sort the channels every time because one channel
-                    # can end up streaming any game - channels aren't game-tied
-                    for channel in sorted(channels.values(), key=self.get_priority):
-                        if self.should_switch(channel):
-                            new_watching = channel
-                            break
+                # NOTE: we need to sort the channels every time because one channel
+                # can end up streaming any game - channels aren't game-tied
+                for channel in sorted(channels.values(), key=self.get_priority):
+                    if self.should_switch(channel):
+                        new_watching = channel
+                        break
                 watching_channel = self.watching_channel.get_with_default(None)
                 if new_watching is not None:
                     # if we have a better switch target - do so
@@ -902,23 +718,16 @@ class Twitch:
                     self._state_change.clear()
                 elif watching_channel is not None and self.can_watch(watching_channel):
                     # otherwise, continue watching what we had before
-                    if self.gui_enabled:
-                        self.gui.status.update(
-                            _("status", "watching").format(channel=watching_channel.name)
-                        )
                     # break the state change chain by clearing the flag
                     self._state_change.clear()
                 else:
                     # not watching anything and there isn't anything to watch either
                     self.print(_("status", "no_channel"))
                     self.change_state(State.IDLE)
-                del new_watching, selected_channel, watching_channel
+                del new_watching, watching_channel
             elif self._state is State.RESTART:
                 raise ReloadRequest()
             elif self._state is State.EXIT:
-                if self.gui_enabled:
-                    self.gui.tray.change_icon("pickaxe")
-                    self.gui.status.update(_("gui", "status", "exiting"))
                 # we've been requested to exit the application
                 break
             logger.info(f"State change completed. Current state: {self._state}")
@@ -995,13 +804,7 @@ class Twitch:
             # Check if we should query for drop progress updates
             now = time()
             last_progress_time = max(last_update_time, self._last_ws_drop_time)
-            if self.gui_enabled:
-                should_check_progress = (
-                    now - last_progress_time > update_timeout
-                    and self.gui.progress.minute_almost_done()
-                )
-            else:
-                should_check_progress = now - last_progress_time > update_timeout
+            should_check_progress = now - last_progress_time > update_timeout
 
             if should_check_progress:
                 # If the previous update was more than ~65s ago, and the progress tracker
@@ -1148,27 +951,17 @@ class Twitch:
             self._last_drop_update = None
             self._last_progress_source = None
             self._last_progress_at = None
-        if self.gui_enabled:
-            self.gui.tray.change_icon("active")
-            self.gui.channels.set_watching(channel)
         self.watching_channel.set(channel)
         if update_status:
-            status_text = _("status", "watching").format(channel=channel.name)
-            if self.gui_enabled:
-                self.gui.status.update(status_text)
+            logger.info(_("status", "watching").format(channel=channel.name))
 
     def stop_watching(self):
         self._last_drop_update = None
         self._last_progress_source = None
         self._last_progress_at = None
-        if self.gui_enabled:
-            self.gui.clear_drop()
-            self.gui.channels.clear_watching()
         self.watching_channel.clear()
 
     def restart_watching(self):
-        if self.gui_enabled:
-            self.gui.progress.stop_timer()
         self._watching_restart.set()
 
     @task_wrapper
@@ -1185,7 +978,6 @@ class Twitch:
             else:
                 viewers = message["viewers"]
                 channel.viewers = viewers
-                channel.display()
         elif msg_type == "stream-down":
             channel.set_offline()
         elif msg_type == "stream-up":
@@ -1278,7 +1070,6 @@ class Twitch:
                 if self.should_switch(channel):
                     # ... and we should watch it
                     self.watch(channel)
-        channel.display()
 
     @task_wrapper
     async def process_drops(self, user_id: int, message: JsonType):
@@ -1561,10 +1352,7 @@ class Twitch:
         return self._merge_data(campaign_ids, fetched_data)
 
     async def fetch_inventory(self) -> None:
-        if self.gui_enabled:
-            self.gui.status.update(_("gui", "status", "fetching_inventory"))
-        else:
-            logger.info("Fetching inventory and available campaigns")
+        logger.info("Fetching inventory and available campaigns")
 
         if not hasattr(self._auth_state, "access_token"):
             logger.warning(
@@ -1603,10 +1391,7 @@ class Twitch:
             if c["status"] in applicable_statuses  # that are currently not expired
         }
         # fetch detailed data for each campaign, in chunks
-        if self.gui_enabled:
-            self.gui.status.update(_("gui", "status", "fetching_campaigns"))
-        else:
-            logger.info(f"Fetching details for {len(available_campaigns)} campaigns")
+        logger.info(f"Fetching details for {len(available_campaigns)} campaigns")
         fetch_campaigns_tasks: list[asyncio.Task[Any]] = [
             asyncio.create_task(self.fetch_campaigns(campaigns_chunk))
             for campaigns_chunk in chunk(available_campaigns.items(), 20)
@@ -1660,8 +1445,6 @@ class Twitch:
         campaigns.sort(key=lambda c: c.eligible, reverse=True)
 
         self._drops.clear()
-        if self.gui_enabled:
-            self.gui.inv.clear()
         self.inventory.clear()
         self._mnt_triggers.clear()
         switch_triggers: set[datetime] = set()
@@ -1673,32 +1456,6 @@ class Twitch:
                 switch_triggers.update(campaign.time_triggers)
             self.inventory.append(campaign)
             self._campaigns[campaign.id] = campaign
-        # concurrently add the campaigns into the GUI (only if GUI is enabled)
-        # NOTE: this fetches pictures from the CDN, so might be slow without a cache
-        if self.gui_enabled:
-            self.gui.status.update(
-                _("gui", "status", "adding_campaigns").format(counter=f"(0/{len(campaigns)})")
-            )
-            add_campaign_tasks: list[asyncio.Task[None]] = [
-                asyncio.create_task(self.gui.inv.add_campaign(campaign))
-                for campaign in campaigns
-            ]
-            try:
-                for i, coro in enumerate(asyncio.as_completed(add_campaign_tasks), start=1):
-                    await coro
-                    self.gui.status.update(
-                        _("gui", "status", "adding_campaigns").format(
-                            counter=f"({i}/{len(campaigns)})"
-                        )
-                    )
-                    # this is needed here explicitly, because cache reads from disk don't raise this
-                    if self.gui.close_requested:
-                        raise ExitRequest()
-            except Exception:
-                # asyncio.as_completed doesn't cancel tasks on errors
-                for task in add_campaign_tasks:
-                    task.cancel()
-                raise
         self._mnt_triggers.extend(sorted(switch_triggers))
         # trim out all triggers that we're already past
         now = datetime.now(timezone.utc)

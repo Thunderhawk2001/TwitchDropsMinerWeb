@@ -43,7 +43,11 @@ data/
 *.log
 settings.json
 cookies.jar
+credentials.json
+blacklist.json
+.env
 lock.file
+tests/
 
 # Build related
 build.bat
@@ -76,4 +80,5 @@ cache/
 *.jpeg
 *.gif
 *.ico
+!web/static/images/**
 *.pdf

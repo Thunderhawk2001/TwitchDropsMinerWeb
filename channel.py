@@ -18,7 +18,6 @@ from constants import CALL, GQL_QUERIES, ONLINE_DELAY, URLType, GQLQuery
 
 if TYPE_CHECKING:
     from twitch import Twitch
-    from gui import ChannelList
     from constants import JsonType, GQLPersistedQuery
 
 
@@ -160,7 +159,7 @@ class Stream:
 
 class Channel:
     __slots__ = (
-        "_twitch", "_gui_channels", "id", "_login", "_display_name", "_spade_url",
+        "_twitch", "id", "_login", "_display_name", "_spade_url",
         "_stream", "_pending_stream_up", "acl_based"
     )
 
@@ -174,8 +173,6 @@ class Channel:
         acl_based: bool = False,
     ):
         self._twitch: Twitch = twitch
-        if self._twitch.gui_enabled:
-            self._gui_channels: ChannelList = twitch.gui.channels
         self.id: int = int(id)
         self._login: str = login
         self._display_name: str | None = display_name
@@ -291,16 +288,10 @@ class Channel:
             return self._stream.drops_enabled
         return False
 
-    def display(self, *, add: bool = False):
-        if self._twitch.gui_enabled:
-            self._gui_channels.display(self, add=add)
-
     def remove(self):
         if self._pending_stream_up is not None:
             self._pending_stream_up.cancel()
             self._pending_stream_up = None
-        if self._twitch.gui_enabled:
-            self._gui_channels.remove(self)
 
     async def get_spade_url(self) -> URLType:
         """
@@ -410,7 +401,6 @@ class Channel:
         """
         if self._pending_stream_up is None:
             self._pending_stream_up = asyncio.create_task(self._online_delay())
-            self.display()
 
     def set_offline(self):
         """
@@ -418,18 +408,13 @@ class Channel:
 
         This is called externally, if we receive an event indicating the channel is now OFFLINE.
         """
-        needs_display: bool = False
         if self._pending_stream_up is not None:
             self._pending_stream_up.cancel()
             self._pending_stream_up = None
-            needs_display = True
         if self.online:
             old_stream = self._stream
             self._stream = None
             self._twitch.on_channel_update(self, old_stream, self._stream)
-            needs_display = False  # calling on_channel_update always does a display at the end
-        if needs_display:
-            self.display()
 
     # async def _send_watch_playlist(self) -> bool:
     async def send_watch(self) -> bool:

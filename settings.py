@@ -15,7 +15,6 @@ class ParsedArgs(argparse.Namespace):
     _debug_ws: bool
     _debug_gql: bool
     log: bool
-    tray: bool
     dump: bool
     # Web interface options
     enable_web: bool = False
@@ -46,40 +45,31 @@ class ParsedArgs(argparse.Namespace):
 class SettingsFile(TypedDict):
     proxy: URL
     language: str
-    dark_mode: bool
     exclude: set[str]
     priority: list[str]
-    autostart_tray: bool
     connection_quality: int
-    tray_notifications: bool
     enable_badges_emotes: bool
     available_drops_check: bool
     mine_unlinked_priority: bool
     priority_mode: PriorityMode
-    gui_enabled: bool
 
 
 default_settings: SettingsFile = {
     "proxy": URL(),
     "priority": [],
     "exclude": set(),
-    "dark_mode": False,
-    "autostart_tray": False,
     "connection_quality": 1,
     "language": DEFAULT_LANG,
-    "tray_notifications": True,
     "enable_badges_emotes": False,
     "available_drops_check": False,
     "mine_unlinked_priority": False,
     "priority_mode": PriorityMode.PRIORITY_ONLY,
-    "gui_enabled": False,
 }
 
 
 class Settings:
     # from args
     log: bool
-    tray: bool
     dump: bool
     # args properties
     debug_ws: int
@@ -88,17 +78,13 @@ class Settings:
     # from settings file
     proxy: URL
     language: str
-    dark_mode: bool
     exclude: set[str]
     priority: list[str]
-    autostart_tray: bool
     connection_quality: int
-    tray_notifications: bool
     enable_badges_emotes: bool
     available_drops_check: bool
     mine_unlinked_priority: bool
     priority_mode: PriorityMode
-    gui_enabled : bool
     PASSTHROUGH = ("_settings", "_args", "_altered")
 
     def __init__(self, args: ParsedArgs):

@@ -21,7 +21,9 @@ if str(WEB_DIR) not in sys.path:
 def _ensure_minimal_import_stubs() -> None:
     """Provide stubs only when optional async deps are absent on the host."""
     if importlib.util.find_spec("aiohttp") is None:
-        sys.modules.setdefault("aiohttp", types.ModuleType("aiohttp"))
+        aiohttp_mod = types.ModuleType("aiohttp")
+        aiohttp_mod.WSMsgType = object
+        sys.modules.setdefault("aiohttp", aiohttp_mod)
     if importlib.util.find_spec("yarl") is None:
         yarl_mod = types.ModuleType("yarl")
         yarl_mod.URL = str
@@ -178,6 +180,41 @@ class TestCoreLogic(unittest.TestCase):
 
         self.assertNotIn("PIL", sys.modules)
         self.assertNotIn("pystray", sys.modules)
+
+    def test_legacy_desktop_settings_are_stripped(self) -> None:
+        with tempfile.TemporaryDirectory() as td:
+            cfg = pathlib.Path(td) / "settings.json"
+            cfg.write_text(
+                json.dumps(
+                    {
+                        "priority": ["ARC Raiders"],
+                        "autostart_tray": True,
+                        "tray_notifications": True,
+                        "dark_mode": True,
+                        "gui_enabled": True,
+                    }
+                ),
+                encoding="utf-8",
+            )
+            orig = settings_mod.SETTINGS_PATH
+            settings_mod.SETTINGS_PATH = cfg
+            try:
+                s = settings_mod.Settings(settings_mod.ParsedArgs())
+                s.save(force=True)
+                saved = json.loads(cfg.read_text(encoding="utf-8"))
+                for removed_key in ("autostart_tray", "tray_notifications", "dark_mode", "gui_enabled"):
+                    self.assertNotIn(removed_key, saved)
+                self.assertEqual(saved["priority"], ["ARC Raiders"])
+            finally:
+                settings_mod.SETTINGS_PATH = orig
+
+    def test_twitch_print_logs_to_logger(self) -> None:
+        import twitch as twitch_mod
+
+        client = object.__new__(twitch_mod.Twitch)
+        with self.assertLogs("TwitchDrops", level="INFO") as captured:
+            client.print("Claimed drop: Test Reward")
+        self.assertTrue(any("Claimed drop: Test Reward" in msg for msg in captured.output))
 
 
 @unittest.skipUnless(HAS_REAL_WEB_DEPS, "Flask/PyJWT/argon2/dotenv not installed on host")

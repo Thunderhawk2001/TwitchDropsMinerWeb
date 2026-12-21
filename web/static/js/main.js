@@ -1860,24 +1860,6 @@ function updateSettingsUI(data) {
     }
     
     // Update checkboxes
-    const autostartCheckbox = document.getElementById('autostart-checkbox');
-    if (autostartCheckbox) {
-        // This is handled separately via registry, so we don't have this info
-        // For now, leave it unchecked
-        autostartCheckbox.checked = false;
-        autostartCheckbox.disabled = true; // Disable it in web UI as it needs registry access
-    }
-    
-    const startTrayCheckbox = document.getElementById('start-tray-checkbox');
-    if (startTrayCheckbox && data.hasOwnProperty('autostart_tray')) {
-        startTrayCheckbox.checked = data.autostart_tray;
-    }
-    
-    const trayNotificationsCheckbox = document.getElementById('tray-notifications-checkbox');
-    if (trayNotificationsCheckbox && data.hasOwnProperty('tray_notifications')) {
-        trayNotificationsCheckbox.checked = data.tray_notifications;
-    }
-
     const badgesEmotesCheckbox = document.getElementById('enable-badges-emotes-checkbox');
     if (badgesEmotesCheckbox && data.hasOwnProperty('enable_badges_emotes')) {
         badgesEmotesCheckbox.checked = Boolean(data.enable_badges_emotes);
@@ -2216,8 +2198,6 @@ function saveSettings(reloadAfterSave = false) {
         proxy: document.getElementById('proxy-input').value,
         language: document.getElementById('language-select').value,
         connection_quality: parseInt(document.getElementById('connection-quality').value, 10),
-        autostart_tray: document.getElementById('start-tray-checkbox').checked,
-        tray_notifications: document.getElementById('tray-notifications-checkbox').checked,
         enable_badges_emotes: document.getElementById('enable-badges-emotes-checkbox') ? document.getElementById('enable-badges-emotes-checkbox').checked : false,
         mine_unlinked_priority: document.getElementById('mine-unlinked-priority-checkbox') ? document.getElementById('mine-unlinked-priority-checkbox').checked : false,
         reload: reloadAfterSave

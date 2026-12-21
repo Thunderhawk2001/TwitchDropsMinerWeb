@@ -69,7 +69,6 @@ async def main():
     args._debug_ws = False
     args._debug_gql = False
     args.log = True
-    args.tray = False
     args.dump = False
     # Web interface options
     args.enable_web = True
@@ -80,9 +79,6 @@ async def main():
     try:
         # Create settings with our ParsedArgs instance
         settings = Settings(args)
-        
-        # Force headless/web mode for Docker environment
-        settings.gui_enabled = False
     except Exception as e:
         log.error(f"Settings error: {traceback.format_exc()}")
         print(f"Settings error: {e}")

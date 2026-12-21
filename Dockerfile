@@ -1,76 +1,34 @@
-FROM python:3.12-slim AS builder
-
-# Set working directory for the builder stage
-WORKDIR /app
-
-# Copy requirements file to install dependencies
-COPY requirements.txt /app/
-
-# Install headless Python dependencies in a virtual environment
-RUN python -m venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
-RUN grep -vE '^(Pillow|pystray|PyGObject)' /app/requirements.txt > /tmp/requirements-docker.txt && \
-    pip install --no-cache-dir --upgrade pip && \
-    pip install --no-cache-dir -r /tmp/requirements-docker.txt && \
-    rm -f /tmp/requirements-docker.txt
-
-# Second stage: minimal runtime image
 FROM python:3.12-slim
 
-# Add metadata labels
 LABEL org.opencontainers.image.title="TwitchDropsMinerWeb"
 LABEL org.opencontainers.image.description="A tool for mining Twitch drops with web interface"
-LABEL org.opencontainers.image.source="https://github.com/Kaysharp42/TwitchDropsMinerWeb"
-LABEL org.opencontainers.image.vendor="Kaysharp42"
+LABEL org.opencontainers.image.source="https://github.com/Thunderhawk2001/TwitchDropsMinerWeb"
 
-# Set working directory
 WORKDIR /app
 
-# Install only the minimal runtime dependencies needed
 RUN apt-get update && apt-get install -y \
     wget \
     --no-install-recommends \
     && apt-get clean \
     && rm -rf /var/lib/apt/lists/* \
-    && mkdir -p /app/logs /app/cache /app/lang
+    && mkdir -p /app/logs /app/cache /app/lang /data \
+    && chmod 755 /data
 
-# Copy virtual environment from builder stage
-COPY --from=builder /opt/venv /opt/venv
-ENV PATH="/opt/venv/bin:$PATH"
+COPY requirements.txt /app/
+RUN pip install --no-cache-dir -r /app/requirements.txt \
+    && python -c "import yarl; print(f'yarl version: {yarl.__version__}')" \
+    && python -c "import aiohttp; print(f'aiohttp version: {aiohttp.__version__}')" \
+    && python -c "import flask; print(f'flask version: {flask.__version__}')" \
+    && pip freeze > /app/installed_packages.txt
 
-# Verify installations worked
-RUN python -c "import yarl; print(f'yarl version: {yarl.__version__}')" && \
-    python -c "import aiohttp; print(f'aiohttp version: {aiohttp.__version__}')" && \
-    python -c "import flask; print(f'flask version: {flask.__version__}')" && \
-    # Create a file listing all installed packages for debugging
-    pip freeze > /app/installed_packages.txt
-
-# Copy source code
 COPY *.py ./
 COPY web/ ./web/
-COPY icons/ ./icons/
 COPY lang/ ./lang/
 COPY .env.example ./
+COPY docker-entrypoint.sh /app/
+RUN chmod +x /app/docker-entrypoint.sh
 
-# Create data directory with appropriate permissions
-RUN mkdir -p /data && \
-    chmod 755 /data
-
-# Clean up unnecessary cache files to reduce image size
-RUN find /opt/venv -name __pycache__ -type d -exec rm -rf {} +  2>/dev/null || true && \
-    find /opt/venv -name "*.pyc" -delete && \
-    find /opt/venv -name "*.pyo" -delete
-
-# Create volume mount points for persistent data
 VOLUME ["/app/logs", "/app/cache", "/data"]
-
-# Expose web interface port
 EXPOSE 8080
 
-# Copy entrypoint script that handles data persistence
-COPY docker-entrypoint.sh /app/
-RUN chmod +x /app/docker-entrypoint.sh && \
-    ls -la /app/docker-entrypoint.sh
-
-# Set the entrypoint with web interface enabled and accessible from outside
 ENTRYPOINT ["/app/docker-entrypoint.sh"]
