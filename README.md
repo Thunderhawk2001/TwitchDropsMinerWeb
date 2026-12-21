@@ -1,25 +1,25 @@
 # TwitchDropsMinerWeb (Docker-Only Server Fork)
 
-Schlanker, **reiner Headless-Docker-Fork** von TwitchDropsMiner mit Web-Dashboard für den 24/7-Serverbetrieb.  
-Basiert auf [DevilXD/TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) und [Kaysharp42/TwitchDropsMinerWeb](https://github.com/Kaysharp42/TwitchDropsMinerWeb).
+Slim, **headless Docker-only fork** of TwitchDropsMiner with a web dashboard for 24/7 server deployment.  
+Based on [DevilXD/TwitchDropsMiner](https://github.com/DevilXD/TwitchDropsMiner) and [Kaysharp42/TwitchDropsMinerWeb](https://github.com/Kaysharp42/TwitchDropsMinerWeb).
 
 Image: `ghcr.io/thunderhawk2001/twitchdropsminer-web:latest`
 
 > [!NOTE]
-> **Vibecoded-Hinweis:** Dieser Fork wurde überwiegend **vibecoded** (KI-gestützt überarbeitet, entschlackt, repariert und gehärtet), um das Tool zuverlässig und ohne Desktop-Ballast auf einem Linux-Server in Docker betreiben zu können. Änderungen werden über automatisierte Unit-Tests und einen Container-Smoke-Test in GitHub Actions geprüft.
+> **Vibecoded notice:** This fork was largely **vibecoded** (AI-assisted refactoring, slimming down, bug fixing, and hardening) to run reliably as a headless 24/7 Docker service on a Linux server without desktop bloat. Changes are verified via automated unit tests and a container smoke test in GitHub Actions.
 
-## Was in diesem Fork anders ist
+## What Changed in This Fork
 
-- **Nur Docker / kein Desktop-Ballast:** Tkinter, GTK3, Cairo, Pillow, pystray, Windows-/AppImage-Skripte und ungenutzte Frontend-Reste wurden vollständig entfernt. Das Image ist ein schlankes Single-Stage-`python:3.12-slim` mit nur 7 Python-Paketen.
-- **Funktionierender Twitch-Login im Web-UI:** 2-Schritt-OAuth-Login über den Android-App-Client (Redirect-URL mit `#access_token=...` einfügen) statt des abgekündigten TV-Device-Code-Flows.
-- **Zuverlässigeres 24/7-Farming:**
-  - Schalter für **Badges & Emotes** (ignoriert `0 min` Sub-Only-Drops).
-  - Schalter für **nicht verknüpfte Kampagnen (Unlinked) auf der Priority List**.
-  - Automatischer Weiterlauf nach **100 %-Drops/Badges** (Fallback-Claim & `_watch_complete`) sowie reparierter **65s-GQL-Fallback**.
-  - O(1)-Priority-Sortierung über Dict-Lookup.
-- **Echte Live-Werte & saubere Logs:** Anzeige der realen Datenquelle (`WebSocket` / `GQL` / `Estimated`), `Drop ID`, `X / Y min`, Ping und letzter Fehlermeldung. `werkzeug`-Polling-Logs sind auf `WARNING` gedämpft; Claim- und Statusmeldungen landen über `TwitchDrops` im Log.
-- **Persistenz über Container-Restarts:** Alle persistenten Dateien liegen unter `/data` (`settings.json`, `cookies.jar`, `credentials.json`, `blacklist.json`, `.env` mit `JWT_SECRET`) und werden Symlink-sicher atomar gespeichert.
-- **Gehärtete Web-Auth & CI:** Argon2 + JWT, Login-Rate-Limiting, Logout-Token-Blacklist, XSS-Escaping, kein offenes CORS. Jeder Push auf `master` baut das Image, führt `tests/test_core.py` sowie einen `/login`-Smoke-Test im Container aus und pusht nach GHCR.
+- **Docker-only / no desktop bloat:** Tkinter, GTK3, Cairo, Pillow, pystray, Windows/AppImage scripts, and unused frontend/translation leftovers were completely removed. The image is a lean single-stage `python:3.12-slim` build with only 7 Python packages.
+- **Working Twitch login in the Web UI:** 2-step OAuth login using the Android app client (paste the redirect URL containing `#access_token=...`) instead of the deprecated TV device-code flow.
+- **More reliable 24/7 mining:**
+  - Toggle for **Badges & Emotes** (ignores `0 min` sub-only drops).
+  - Toggle for **unlinked campaigns on the Priority List**.
+  - Automatic progression past **100% drops/badges** (fallback claim & `_watch_complete`) plus a fixed **65s GQL fallback**.
+  - O(1) priority sorting via dict lookup.
+- **Real live metrics & clean logs:** Displays the actual data source (`WebSocket` / `GQL` / `Estimated`), `Drop ID`, `X / Y min`, ping, and last error. `werkzeug` polling logs are throttled to `WARNING`; claim and status messages are logged through `TwitchDrops`.
+- **Persistence across container restarts:** All persistent files live under `/data` (`settings.json`, `cookies.jar`, `credentials.json`, `blacklist.json`, `.env` with `JWT_SECRET`) using symlink-safe atomic saves.
+- **Hardened web auth & CI:** Argon2 + JWT, login rate limiting, logout token blacklist, XSS escaping, and no open CORS. Every push to `master` builds the image, runs `tests/test_core.py` and a `/login` smoke test inside the container, and pushes to GHCR.
 
 ## Quick Start
 
@@ -36,7 +36,7 @@ services:
     volumes:
       - ./data:/data
     environment:
-      - TZ=Europe/Berlin
+      - TZ=UTC
       - DOCKER_CONTAINER=true
 ```
 
@@ -48,24 +48,24 @@ docker run -d \
   --restart unless-stopped \
   -p 8080:8080 \
   -v ./data:/data \
-  -e TZ=Europe/Berlin \
+  -e TZ=UTC \
   ghcr.io/thunderhawk2001/twitchdropsminer-web:latest
 ```
 
-### Ersteinrichtung
+### First-Time Setup
 
-1. Web-UI unter `http://<server>:8080` öffnen und beim ersten Aufruf einen Dashboard-Benutzer anlegen.
-2. Im Tab **Login** per **Open Twitch Login** einloggen und die vollständige Redirect-URL (`https://www.twitch.tv/#access_token=...`) einfügen.
-3. Im Tab **Settings** die **Priority List**, den **Priority Mode** sowie optional **Enable Badges & Emotes campaigns** / **Mine unlinked campaigns for Priority List games** setzen und speichern.
+1. Open the Web UI at `http://<server>:8080` and create a dashboard account on first visit.
+2. Go to the **Login** tab, click **Open Twitch Login**, and paste the full redirect URL (`https://www.twitch.tv/#access_token=...`).
+3. Go to the **Settings** tab, configure your **Priority List**, **Priority Mode**, and optionally **Enable Badges & Emotes campaigns** / **Mine unlinked campaigns for Priority List games**, then save.
 
 > [!TIP]
-> Die `JWT_SECRET`-Umgebungsvariable wird beim ersten Start automatisch in `/data/.env` erzeugt, sofern sie leer ist.
+> `JWT_SECRET` is generated automatically in `/data/.env` on first startup if left empty.
 
 ---
 
-## Archiv: Ursprüngliche README (Upstream / Vorheriger Fork)
+## Archive: Original README (Upstream / Previous Fork)
 
-> Die folgenden Abschnitte stammen unverändert aus der ursprünglichen README und beziehen sich teilweise auf entfernte Desktop-/Windows-/AppImage-Funktionen.
+> The sections below are kept unchanged from the original README and partially describe removed desktop/Windows/AppImage features.
 
 # Twitch Drops Miner Web
 
